@@ -1,0 +1,70 @@
+from flask import Flask
+from flask_sqlalchemy import SQLAlchemy
+from flask_cors import CORS
+from flasgger import Swagger
+from config import Config
+
+db = SQLAlchemy()
+
+swagger_config = {
+    "headers": [],
+    "specs": [
+        {
+            "endpoint": "apispec",
+            "route": "/apispec.json",
+            "rule_filter": lambda rule: True,
+            "model_filter": lambda tag: True,
+        }
+    ],
+    "static_url_path": "/flasgger_static",
+    "swagger_ui": True,
+    "specs_route": "/api-docs/",
+    "SWAGGER_UI_DISABLE_CACHING": True,
+}
+
+swagger_template = {
+    "swagger": "2.0",
+    "info": {
+        "title": "个人博客 API",
+        "description": "基于 RESTful 规范的个人博客后端 API，支持用户认证、文章管理、分类标签和评论功能",
+        "version": "1.0.0"
+    },
+    "basePath": "/",
+    "securityDefinitions": {
+        "Bearer": {
+            "type": "apiKey",
+            "name": "Authorization",
+            "in": "header",
+            "description": "JWT 认证令牌，格式: Bearer <token>"
+        }
+    }
+}
+
+def create_app(config_class=Config):
+    app = Flask(__name__)
+    app.config.from_object(config_class)
+
+    CORS(app, resources={r"/api/*": {"origins": "*"}})
+
+    db.init_app(app)
+    Swagger(app, config=swagger_config, template=swagger_template)
+
+    from app.utils.middleware import RequestMiddleware
+    RequestMiddleware(app)
+
+    from app.routes.auth import auth_bp
+    from app.routes.articles import articles_bp
+    from app.routes.categories import categories_bp
+    from app.routes.tags import tags_bp
+    from app.routes.comments import comments_bp
+
+    app.register_blueprint(auth_bp, url_prefix='/api/auth')
+    app.register_blueprint(articles_bp, url_prefix='/api')
+    app.register_blueprint(categories_bp, url_prefix='/api')
+    app.register_blueprint(tags_bp, url_prefix='/api')
+    app.register_blueprint(comments_bp, url_prefix='/api')
+
+    with app.app_context():
+        db.create_all()
+
+    return app

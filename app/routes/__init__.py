@@ -1,0 +1,7 @@
+from app.routes.auth import auth_bp
+from app.routes.articles import articles_bp
+from app.routes.categories import categories_bp
+from app.routes.tags import tags_bp
+from app.routes.comments import comments_bp
+
+__all__ = ['auth_bp', 'articles_bp', 'categories_bp', 'tags_bp', 'comments_bp']

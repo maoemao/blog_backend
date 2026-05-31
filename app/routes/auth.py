@@ -1,0 +1,157 @@
+from flask import Blueprint, request, jsonify
+from app import db
+from app.models.user import User
+from app.utils.auth import generate_token
+
+auth_bp = Blueprint('auth', __name__)
+
+@auth_bp.route('/register', methods=['POST'])
+def register():
+    """
+    用户注册
+    ---
+    tags:
+      - 认证
+    parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          type: object
+          required:
+            - username
+            - email
+            - password
+          properties:
+            username:
+              type: string
+              description: 用户名
+            email:
+              type: string
+              format: email
+              description: 邮箱
+            password:
+              type: string
+              format: password
+              description: 密码
+    responses:
+      201:
+        description: 注册成功
+        schema:
+          type: object
+          properties:
+            message:
+              type: string
+            user:
+              type: object
+              properties:
+                id:
+                  type: integer
+                username:
+                  type: string
+                email:
+                  type: string
+      400:
+        description: 请求参数错误
+      409:
+        description: 用户名或邮箱已存在
+    """
+    data = request.get_json()
+
+    if not data:
+        return jsonify({'error': 'Bad Request', 'message': 'No data provided'}), 400
+
+    username = data.get('username')
+    email = data.get('email')
+    password = data.get('password')
+
+    if not username or not email or not password:
+        return jsonify({'error': 'Bad Request', 'message': 'Username, email and password are required'}), 400
+
+    if User.query.filter_by(username=username).first():
+        return jsonify({'error': 'Conflict', 'message': 'Username already exists'}), 409
+
+    if User.query.filter_by(email=email).first():
+        return jsonify({'error': 'Conflict', 'message': 'Email already exists'}), 409
+
+    user = User(username=username, email=email)
+    user.set_password(password)
+
+    db.session.add(user)
+    db.session.commit()
+
+    return jsonify({
+        'message': 'User registered successfully',
+        'user': user.to_dict()
+    }), 201
+
+@auth_bp.route('/login', methods=['POST'])
+def login():
+    """
+    用户登录
+    ---
+    tags:
+      - 认证
+    parameters:
+      - in: body
+        name: body
+        required: true
+        schema:
+          type: object
+          required:
+            - email
+            - password
+          properties:
+            email:
+              type: string
+              format: email
+              description: 邮箱
+            password:
+              type: string
+              format: password
+              description: 密码
+    responses:
+      200:
+        description: 登录成功
+        schema:
+          type: object
+          properties:
+            access_token:
+              type: string
+              description: JWT 令牌
+            user:
+              type: object
+              properties:
+                id:
+                  type: integer
+                username:
+                  type: string
+                email:
+                  type: string
+      400:
+        description: 请求参数错误
+      401:
+        description: 无效的凭据
+    """
+    data = request.get_json()
+
+    if not data:
+        return jsonify({'error': 'Bad Request', 'message': 'No data provided'}), 400
+
+    email = data.get('email')
+    password = data.get('password')
+
+    if not email or not password:
+        return jsonify({'error': 'Bad Request', 'message': 'Email and password are required'}), 400
+
+    user = User.query.filter_by(email=email).first()
+
+    if not user or not user.check_password(password):
+        return jsonify({'error': 'Unauthorized', 'message': 'Invalid credentials'}), 401
+
+    token = generate_token(user.id)
+
+    return jsonify({
+        'access_token': token,
+        'user': user.to_dict()
+    }), 200
