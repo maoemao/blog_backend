@@ -8,6 +8,8 @@ class Config:
     JWT_SECRET_KEY = os.environ.get('JWT_SECRET_KEY', 'jwt-secret-key-change-in-production')
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=24)
     ALLOW_REGISTER = os.environ.get('ALLOW_REGISTER', 'false').lower() == 'true'
+    UPLOAD_FOLDER = os.environ.get('UPLOAD_FOLDER', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'uploads'))
+    MAX_CONTENT_LENGTH = 5 * 1024 * 1024  # 限制单张图片最大 5MB
 
 class TestConfig(Config):
     TESTING = True

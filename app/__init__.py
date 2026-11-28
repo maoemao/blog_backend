@@ -57,12 +57,14 @@ def create_app(config_class=Config):
     from app.routes.categories import categories_bp
     from app.routes.tags import tags_bp
     from app.routes.comments import comments_bp
+    from app.routes.upload import upload_bp
 
     app.register_blueprint(auth_bp, url_prefix='/api/auth')
     app.register_blueprint(articles_bp, url_prefix='/api')
     app.register_blueprint(categories_bp, url_prefix='/api')
     app.register_blueprint(tags_bp, url_prefix='/api')
     app.register_blueprint(comments_bp, url_prefix='/api')
+    app.register_blueprint(upload_bp)
 
     with app.app_context():
         db.create_all()
