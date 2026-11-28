@@ -8,6 +8,7 @@
     :root {
       --bg: #f6f7f9;
       --card: #ffffff;
+      --code-bg: #f3f5f8;
       --text: #1f2937;
       --muted: #6b7280;
       --border: #e5e7eb;
@@ -20,6 +21,7 @@
     [data-theme="dark"] {
       --bg: #0f172a;
       --card: #1e293b;
+      --code-bg: #0f172a;
       --text: #e2e8f0;
       --muted: #94a3b8;
       --border: #334155;
@@ -38,7 +40,9 @@
       line-height: 1.65;
     }
     a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
     button, input, textarea, select { font: inherit; }
+
     .topbar {
       position: sticky; top: 0; z-index: 20;
       background: var(--card);
@@ -53,9 +57,9 @@
     .btn {
       padding: 6px 13px; border-radius: 8px; border: 1px solid var(--border);
       background: var(--card); color: var(--text); cursor: pointer; font-size: 13.5px;
-      transition: all 0.15s;
+      transition: all 0.15s; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;
     }
-    .btn:hover { border-color: var(--accent); color: var(--accent); }
+    .btn:hover { border-color: var(--accent); color: var(--accent); text-decoration: none; }
     .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
     .btn.primary:hover { opacity: 0.92; color: #fff; }
     .btn.danger { color: var(--danger); border-color: var(--border); }
@@ -88,10 +92,43 @@
     .article-title { margin: 0 0 8px; font-size: 19px; cursor: pointer; }
     .article-title:hover { color: var(--accent); }
     .meta { font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; }
-    .excerpt { color: var(--muted); font-size: 14.5px; margin: 0 0 12px; white-space: pre-line; }
+    .excerpt { color: var(--muted); font-size: 14.5px; margin: 0 0 12px; }
     .card-footer { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
 
-    .detail-content { white-space: pre-wrap; font-size: 15.5px; line-height: 1.85; padding: 12px 0; }
+    /* Markdown 渲染样式（详情页与编辑器预览共用） */
+    .markdown-body { font-size: 15.5px; line-height: 1.82; word-break: break-word; }
+    .markdown-body h1 { font-size: 24px; margin: 22px 0 12px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+    .markdown-body h2 { font-size: 20px; margin: 20px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+    .markdown-body h3 { font-size: 17px; margin: 16px 0 8px; }
+    .markdown-body h4, .markdown-body h5, .markdown-body h6 { font-size: 15.5px; margin: 14px 0 6px; }
+    .markdown-body p { margin: 10px 0; }
+    .markdown-body ul, .markdown-body ol { padding-left: 22px; margin: 10px 0; }
+    .markdown-body li { margin: 5px 0; }
+    .markdown-body blockquote {
+      margin: 14px 0; padding: 10px 14px;
+      background: var(--accent-soft); border-left: 4px solid var(--accent);
+      border-radius: 0 8px 8px 0;
+    }
+    .markdown-body blockquote p { margin: 0; }
+    .markdown-body code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.88em; padding: 2px 6px; border-radius: 5px;
+      background: var(--code-bg);
+    }
+    .markdown-body pre {
+      margin: 14px 0; padding: 14px 16px; border-radius: 9px;
+      background: var(--code-bg); border: 1px solid var(--border);
+      overflow-x: auto; line-height: 1.6;
+    }
+    .markdown-body pre code { padding: 0; background: none; font-size: 13.5px; }
+    .markdown-body hr { border: none; border-top: 1px solid var(--border); margin: 20px 0; }
+    .markdown-body img { max-width: 100%; border-radius: 8px; margin: 8px 0; }
+    .markdown-body .md-table-wrap { overflow-x: auto; margin: 14px 0; border-radius: 8px; border: 1px solid var(--border); }
+    .markdown-body table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    .markdown-body th, .markdown-body td { padding: 8px 12px; border-bottom: 1px solid var(--border); text-align: left; }
+    .markdown-body thead th { background: var(--bg); font-weight: 600; }
+    .markdown-body tbody tr:last-child td { border-bottom: none; }
+
     .comment-item {
       padding: 12px 14px; border-radius: 8px; background: var(--bg);
       border: 1px solid var(--border); margin-bottom: 10px;
@@ -105,7 +142,32 @@
       border: 1px solid var(--border); background: var(--bg); color: var(--text); outline: none;
     }
     .field input:focus, .field textarea:focus, .field select:focus { border-color: var(--accent); }
-    .field textarea { min-height: 220px; resize: vertical; line-height: 1.6; }
+
+    /* 分栏 Markdown 编辑器 */
+    .md-toolbar {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px;
+      margin-bottom: 8px;
+    }
+    .md-tools { display: flex; flex-wrap: wrap; gap: 6px; }
+    .md-split {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 14px;
+      height: 46vh; min-height: 300px;
+    }
+    .md-split.mode-edit { grid-template-columns: 1fr; }
+    .md-split.mode-edit .md-preview-pane { display: none; }
+    .md-split.mode-preview { grid-template-columns: 1fr; }
+    .md-split.mode-preview .md-edit-pane { display: none; }
+    .md-edit-pane textarea {
+      width: 100%; height: 100%; resize: none;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13.5px; line-height: 1.65;
+    }
+    .md-preview-pane {
+      border: 1px solid var(--border); border-radius: 8px;
+      background: var(--bg); padding: 14px 16px;
+      overflow-y: auto; height: 100%;
+    }
+    .md-preview-empty { color: var(--muted); font-size: 13.5px; }
 
     .modal-mask {
       position: fixed; inset: 0; background: rgba(0,0,0,0.48);
@@ -113,13 +175,15 @@
     }
     .modal-mask.open { display: flex; }
     .modal {
-      width: 100%; max-width: 460px; background: var(--card);
-      border: 1px solid var(--border); border-radius: 14px; padding: 22px 24px;
+      width: 100%; max-width: 440px; max-height: 92vh; overflow-y: auto;
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 14px; padding: 22px 24px;
     }
-    .modal.wide { max-width: 720px; }
-    .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .modal.wide { max-width: 1080px; }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
     .modal-head h3 { margin: 0; font-size: 18px; }
-    .tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+    .editor-meta-row { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+
     .toast {
       position: fixed; top: 70px; right: 20px; z-index: 60;
       padding: 10px 16px; border-radius: 8px; font-size: 13.5px; color: #fff;
@@ -132,20 +196,24 @@
 
     @media (max-width: 820px) {
       .container { grid-template-columns: 1fr; }
+      .editor-meta-row { grid-template-columns: 1fr; }
+      .md-split { grid-template-columns: 1fr; height: auto; }
+      .md-edit-pane textarea { min-height: 240px; }
+      .md-preview-pane { min-height: 240px; max-height: 360px; }
     }
   </style>
 </head>
 <body>
   <header class="topbar">
     <div class="brand" id="homeBtn">
-      Tony's Blog <small>Flask + SQLite 轻量博客后台</small>
+      Tony's Blog <small>Flask + Markdown 轻量博客后台</small>
     </div>
     <div class="nav-actions">
       <a class="btn" href="/api-docs/" target="_blank">Swagger API</a>
       <button class="btn" id="themeBtn">🌙 深色</button>
       <span id="userBadge" style="font-size:13px;color:var(--muted);display:none;"></span>
       <button class="btn primary" id="newArticleBtn" style="display:none;">+ 写文章</button>
-      <button class="btn" id="authBtn">登录 / 注册</button>
+      <button class="btn" id="authBtn">管理员登录</button>
       <button class="btn danger" id="logoutBtn" style="display:none;">退出</button>
     </div>
   </header>
@@ -172,22 +240,14 @@
     <main id="mainView"></main>
   </div>
 
-  <!-- 登录 / 注册弹窗 -->
+  <!-- 管理员登录弹窗（已关闭公开注册） -->
   <div class="modal-mask" id="authModal">
     <div class="modal">
       <div class="modal-head">
-        <h3 id="authTitle">登录账号</h3>
+        <h3>管理员登录</h3>
         <button class="btn sm" onclick="closeModal('authModal')">关闭</button>
       </div>
-      <div class="tabs">
-        <button class="btn sm primary" id="tabLogin" onclick="switchAuthTab('login')">登录</button>
-        <button class="btn sm" id="tabRegister" onclick="switchAuthTab('register')">注册</button>
-      </div>
       <form id="authForm">
-        <div class="field" id="usernameField" style="display:none;">
-          <label>用户名</label>
-          <input type="text" id="authUsername" placeholder="例如：tonyzou" />
-        </div>
         <div class="field">
           <label>邮箱</label>
           <input type="email" id="authEmail" required placeholder="admin@example.com" />
@@ -196,35 +256,61 @@
           <label>密码</label>
           <input type="password" id="authPassword" required placeholder="请输入密码" />
         </div>
-        <button class="btn primary" type="submit" style="width:100%;">提交</button>
+        <button class="btn primary" type="submit" style="width:100%;">登录</button>
       </form>
     </div>
   </div>
 
-  <!-- 新建 / 编辑文章弹窗 -->
+  <!-- 新建 / 编辑文章弹窗（支持 Markdown 实时分栏预览 & 导入 .md 文件） -->
   <div class="modal-mask" id="editorModal">
     <div class="modal wide">
       <div class="modal-head">
-        <h3 id="editorTitle">新建文章</h3>
+        <h3 id="editorTitle">新建文章（支持 Markdown）</h3>
         <button class="btn sm" onclick="closeModal('editorModal')">关闭</button>
       </div>
       <form id="editorForm">
         <input type="hidden" id="editArticleId" />
-        <div class="field">
-          <label>文章标题</label>
-          <input type="text" id="editTitle" required placeholder="输入标题..." />
-        </div>
-        <div class="field">
-          <label>所属分类（可选）</label>
-          <select id="editCategory"></select>
+        <div class="editor-meta-row">
+          <div class="field">
+            <label>文章标题</label>
+            <input type="text" id="editTitle" required placeholder="输入标题..." />
+          </div>
+          <div class="field">
+            <label>所属分类（可选）</label>
+            <select id="editCategory"></select>
+          </div>
         </div>
         <div class="field">
           <label>标签（可多选）</label>
           <div class="chip-list" id="editTags"></div>
         </div>
         <div class="field">
-          <label>正文内容</label>
-          <textarea id="editContent" required placeholder="开始写作..."></textarea>
+          <div class="md-toolbar">
+            <div class="md-tools">
+              <button class="btn sm" type="button" onclick="insertMd('## 标题\n')">H2</button>
+              <button class="btn sm" type="button" onclick="insertMd('**加粗文字**')">加粗</button>
+              <button class="btn sm" type="button" onclick="insertMd('\n```js\n// 代码\n```\n')">代码块</button>
+              <button class="btn sm" type="button" onclick="insertMd('\n> 引用说明\n')">引用</button>
+              <button class="btn sm" type="button" onclick="insertMd('\n| 列1 | 列2 |\n| --- | --- |\n| 内容1 | 内容2 |\n')">表格</button>
+              <button class="btn sm" type="button" onclick="$('mdFileInput').click()">📂 导入 .md</button>
+              <input type="file" id="mdFileInput" accept=".md,.markdown,.txt" style="display:none;" />
+            </div>
+            <div class="md-tools">
+              <button class="btn sm primary" type="button" id="modeSplitBtn" onclick="setEditorMode('split')">分栏预览</button>
+              <button class="btn sm" type="button" id="modeEditBtn" onclick="setEditorMode('edit')">仅编辑</button>
+              <button class="btn sm" type="button" id="modePreviewBtn" onclick="setEditorMode('preview')">全屏预览</button>
+            </div>
+          </div>
+          <div class="md-split" id="mdSplitBox">
+            <div class="md-edit-pane">
+              <textarea id="editContent" required placeholder="支持直接粘贴 Markdown 文档，右侧实时预览效果..."></textarea>
+            </div>
+            <div class="md-preview-pane">
+              <div id="mdPreview" class="markdown-body">
+                <div class="md-preview-empty">在左侧输入或粘贴 Markdown，这里会实时展示发布后的排版效果</div>
+              </div>
+            </div>
+          </div>
         </div>
         <div style="display:flex;justify-content:flex-end;gap:10px;">
           <button class="btn" type="button" onclick="closeModal('editorModal')">取消</button>
@@ -268,7 +354,6 @@
       filterCategory: null,
       filterTag: null,
       page: 1,
-      authMode: 'login',
       selectedTagIds: new Set()
     };
 
@@ -292,6 +377,162 @@
       return new Date(iso).toLocaleString('zh-CN', { hour12: false });
     }
 
+    // ===== 零依赖 XSS 安全 Markdown 渲染器 =====
+    function safeUrl(url) {
+      const u = String(url || '').trim();
+      if (/^(https?:\/\/|\/|#)/i.test(u)) return u;
+      return '';
+    }
+
+    function renderInlineMd(text) {
+      const codes = [];
+      let s = String(text).replace(/`([^`]+)`/g, (_, c) => {
+        codes.push(`<code>${esc(c)}</code>`);
+        return `\x00C${codes.length - 1}\x00`;
+      });
+      s = esc(s);
+      // 图片 ![alt](url)
+      s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt, url) => {
+        const safe = safeUrl(url);
+        return safe ? `<img src="${esc(safe)}" alt="${alt}" loading="lazy" />` : alt;
+      });
+      // 链接 [text](url)
+      s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, url) => {
+        const safe = safeUrl(url);
+        return safe ? `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
+      });
+      s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+      s = s.replace(/(?<!\*)\*([^*]+)\*(?!\*)/g, '<em>$1</em>');
+      codes.forEach((c, idx) => { s = s.replace(`\x00C${idx}\x00`, c); });
+      return s;
+    }
+
+    function splitTableRow(line) {
+      let s = line.trim();
+      if (s.startsWith('|')) s = s.slice(1);
+      if (s.endsWith('|')) s = s.slice(0, -1);
+      return s.split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
+    }
+
+    function renderMarkdown(md) {
+      if (!md || !md.trim()) return '';
+      const lines = md.replace(/\r\n/g, '\n').split('\n');
+      const out = [];
+      let i = 0;
+      const n = lines.length;
+
+      while (i < n) {
+        const raw = lines[i];
+        const line = raw.trim();
+
+        if (!line) { i++; continue; }
+
+        // 代码块 ```
+        if (line.startsWith('```')) {
+          const codeLines = [];
+          i++;
+          while (i < n && !lines[i].trim().startsWith('```')) {
+            codeLines.push(lines[i]);
+            i++;
+          }
+          i++;
+          out.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`);
+          continue;
+        }
+
+        // 分割线
+        if (/^([-*_]){3,}$/.test(line)) {
+          out.push('<hr />');
+          i++;
+          continue;
+        }
+
+        // 标题 # ~ ######
+        const hm = line.match(/^(#{1,6})\s+(.*)$/);
+        if (hm) {
+          const lvl = hm[1].length;
+          out.push(`<h${lvl}>${renderInlineMd(hm[2])}</h${lvl}>`);
+          i++;
+          continue;
+        }
+
+        // 引用块 >
+        if (line.startsWith('>')) {
+          const bq = [];
+          while (i < n && lines[i].trim().startsWith('>')) {
+            bq.push(renderInlineMd(lines[i].trim().replace(/^>\s?/, '')));
+            i++;
+          }
+          out.push(`<blockquote><p>${bq.join('<br />')}</p></blockquote>`);
+          continue;
+        }
+
+        // 表格
+        if (line.includes('|') && i + 1 < n && /^\|?[\s:\-|]+\|?$/.test(lines[i + 1].trim()) && lines[i + 1].includes('-')) {
+          const headers = splitTableRow(raw);
+          i += 2;
+          const rows = [];
+          while (i < n && lines[i].includes('|') && lines[i].trim()) {
+            rows.push(splitTableRow(lines[i]));
+            i++;
+          }
+          const th = headers.map(h => `<th>${renderInlineMd(h)}</th>`).join('');
+          const tb = rows.map(r => `<tr>${r.map(c => `<td>${renderInlineMd(c)}</td>`).join('')}</tr>`).join('');
+          out.push(`<div class="md-table-wrap"><table><thead><tr>${th}</tr></thead><tbody>${tb}</tbody></table></div>`);
+          continue;
+        }
+
+        // 无序列表
+        if (/^[\*\-\+]\s+/.test(line)) {
+          const items = [];
+          while (i < n && /^[\*\-\+]\s+/.test(lines[i].trim())) {
+            items.push(`<li>${renderInlineMd(lines[i].trim().replace(/^[\*\-\+]\s+/, ''))}</li>`);
+            i++;
+          }
+          out.push(`<ul>${items.join('')}</ul>`);
+          continue;
+        }
+
+        // 有序列表
+        if (/^\d+\.\s+/.test(line)) {
+          const items = [];
+          while (i < n && /^\d+\.\s+/.test(lines[i].trim())) {
+            items.push(`<li>${renderInlineMd(lines[i].trim().replace(/^\d+\.\s+/, ''))}</li>`);
+            i++;
+          }
+          out.push(`<ol>${items.join('')}</ol>`);
+          continue;
+        }
+
+        // 普通段落
+        const para = [];
+        while (i < n) {
+          const cur = lines[i].trim();
+          if (!cur || cur.startsWith('#') || cur.startsWith('>') || cur.startsWith('```')
+            || /^([-*_]){3,}$/.test(cur) || /^[\*\-\+]\s+/.test(cur) || /^\d+\.\s+/.test(cur)
+            || (cur.includes('|') && i + 1 < n && /^\|?[\s:\-|]+\|?$/.test(lines[i + 1].trim()) && lines[i + 1].includes('-'))) {
+            break;
+          }
+          para.push(renderInlineMd(cur));
+          i++;
+        }
+        if (para.length) out.push(`<p>${para.join('<br />')}</p>`);
+      }
+      return out.join('\n');
+    }
+
+    function stripMarkdown(md = '') {
+      return md
+        .replace(/```[\s\S]*?```/g, ' [代码] ')
+        .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+        .replace(/[#>*`~_\-|]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    // ===== API 请求封装 =====
     async function apiFetch(path, options = {}) {
       const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
       if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
@@ -336,27 +577,11 @@
     function openModal(id) { $(id).classList.add('open'); }
     function closeModal(id) { $(id).classList.remove('open'); }
 
-    function switchAuthTab(mode) {
-      state.authMode = mode;
-      $('authTitle').textContent = mode === 'login' ? '登录账号' : '注册新账号';
-      $('usernameField').style.display = mode === 'register' ? '' : 'none';
-      $('authUsername').required = mode === 'register';
-      $('tabLogin').classList.toggle('primary', mode === 'login');
-      $('tabRegister').classList.toggle('primary', mode === 'register');
-    }
-
     $('authForm').addEventListener('submit', async e => {
       e.preventDefault();
       try {
         const email = $('authEmail').value.trim();
         const password = $('authPassword').value;
-        if (state.authMode === 'register') {
-          const username = $('authUsername').value.trim();
-          await apiFetch('/auth/register', { method: 'POST', body: JSON.stringify({ username, email, password }) });
-          toast('注册成功，请登录');
-          switchAuthTab('login');
-          return;
-        }
         const data = await apiFetch('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) });
         state.token = data.access_token;
         state.user = data.user;
@@ -453,7 +678,8 @@
         }
         const cards = data.articles.map(a => {
           const isOwner = state.user && a.author && state.user.id === a.author.id;
-          const excerpt = a.content.length > 160 ? a.content.slice(0, 160) + '...' : a.content;
+          const plain = stripMarkdown(a.content);
+          const excerpt = plain.length > 150 ? plain.slice(0, 150) + '...' : plain;
           return `
             <div class="article-card">
               <h2 class="article-title" onclick="openArticle(${a.id})">${esc(a.title)}</h2>
@@ -517,8 +743,8 @@
             <div class="chip-list" style="margin-bottom:16px;">
               ${(a.tags || []).map(t => `<span class="chip">#${esc(t.name)}</span>`).join('')}
             </div>
-            <hr style="border:none;border-top:1px solid var(--border);" />
-            <div class="detail-content">${esc(a.content)}</div>
+            <hr style="border:none;border-top:1px solid var(--border);margin-bottom:16px;" />
+            <div class="markdown-body">${renderMarkdown(a.content)}</div>
           </div>
 
           <div class="panel">
@@ -581,25 +807,74 @@
       }
     }
 
+    // ===== Markdown 编辑器交互 =====
+    function updateMdPreview() {
+      const val = $('editContent').value;
+      $('mdPreview').innerHTML = val.trim()
+        ? renderMarkdown(val)
+        : '<div class="md-preview-empty">在左侧输入或粘贴 Markdown，这里会实时展示发布后的排版效果</div>';
+    }
+
+    function setEditorMode(mode) {
+      const box = $('mdSplitBox');
+      box.className = 'md-split' + (mode === 'split' ? '' : ` mode-${mode}`);
+      $('modeSplitBtn').classList.toggle('primary', mode === 'split');
+      $('modeEditBtn').classList.toggle('primary', mode === 'edit');
+      $('modePreviewBtn').classList.toggle('primary', mode === 'preview');
+      if (mode !== 'edit') updateMdPreview();
+    }
+
+    function insertMd(snippet) {
+      const ta = $('editContent');
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      ta.value = ta.value.slice(0, start) + snippet + ta.value.slice(end);
+      ta.focus();
+      ta.selectionStart = ta.selectionEnd = start + snippet.length;
+      updateMdPreview();
+    }
+
+    $('editContent').addEventListener('input', updateMdPreview);
+
+    $('mdFileInput').addEventListener('change', e => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const text = String(reader.result || '');
+        $('editContent').value = text;
+        if (!$('editTitle').value.trim()) {
+          const h1 = text.match(/^#\s+(.+)$/m);
+          $('editTitle').value = h1 ? h1[1].trim() : file.name.replace(/\.(md|markdown|txt)$/i, '');
+        }
+        updateMdPreview();
+        toast(`已导入 ${file.name}`);
+      };
+      reader.readAsText(file, 'UTF-8');
+      e.target.value = '';
+    });
+
     async function openEditor(articleId = null) {
       $('editCategory').innerHTML = `<option value="">-- 不选分类 --</option>` +
         state.categories.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
       state.selectedTagIds.clear();
+      setEditorMode('split');
 
       if (articleId) {
         const a = await apiFetch(`/articles/${articleId}`);
-        $('editorTitle').textContent = '编辑文章';
+        $('editorTitle').textContent = '编辑文章（支持 Markdown）';
         $('editArticleId').value = a.id;
         $('editTitle').value = a.title;
         $('editContent').value = a.content;
         $('editCategory').value = a.category ? a.category.id : '';
         (a.tags || []).forEach(t => state.selectedTagIds.add(t.id));
       } else {
-        $('editorTitle').textContent = '新建文章';
+        $('editorTitle').textContent = '新建文章（支持 Markdown）';
         $('editorForm').reset();
         $('editArticleId').value = '';
       }
       renderEditorTags();
+      updateMdPreview();
       openModal('editorModal');
     }
 
@@ -667,7 +942,7 @@
     applyTheme(localStorage.getItem('blog_theme') === 'dark');
 
     $('homeBtn').addEventListener('click', () => { state.filterCategory = null; state.filterTag = null; state.page = 1; renderSidebar(); loadArticles(); });
-    $('authBtn').addEventListener('click', () => { switchAuthTab('login'); openModal('authModal'); });
+    $('authBtn').addEventListener('click', () => openModal('authModal'));
     $('logoutBtn').addEventListener('click', () => logout(true));
     $('newArticleBtn').addEventListener('click', () => openEditor());
     $('addCatBtn').addEventListener('click', () => openMetaModal('categories'));

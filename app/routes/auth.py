@@ -2,6 +2,7 @@ from flask import Blueprint, request, jsonify
 from app import db
 from app.models.user import User
 from app.utils.auth import generate_token
+from config import Config
 
 auth_bp = Blueprint('auth', __name__)
 
@@ -53,9 +54,14 @@ def register():
                   type: string
       400:
         description: 请求参数错误
+      403:
+        description: 已关闭公开注册
       409:
         description: 用户名或邮箱已存在
     """
+    if not Config.ALLOW_REGISTER:
+        return jsonify({'error': 'Forbidden', 'message': 'Registration is disabled'}), 403
+
     data = request.get_json()
 
     if not data:
