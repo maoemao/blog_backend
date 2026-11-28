@@ -1,0 +1,14 @@
+[Unit]
+Description=Blog Backend Flask API (Gunicorn)
+After=network.target
+
+[Service]
+User=root
+WorkingDirectory=/var/www/blog_backend
+EnvironmentFile=/var/www/blog_backend/.env
+ExecStart=/var/www/blog_backend/venv/bin/gunicorn -w 2 -b 127.0.0.1:5001 wsgi:app
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
