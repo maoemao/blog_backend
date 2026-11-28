@@ -7,6 +7,7 @@ class Config:
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     JWT_SECRET_KEY = os.environ.get('JWT_SECRET_KEY', 'jwt-secret-key-change-in-production')
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=24)
+    ALLOW_REGISTER = os.environ.get('ALLOW_REGISTER', 'false').lower() == 'true'
 
 class TestConfig(Config):
     TESTING = True
