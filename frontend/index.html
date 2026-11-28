@@ -292,6 +292,8 @@
               <button class="btn sm" type="button" onclick="insertMd('\n```js\n// 代码\n```\n')">代码块</button>
               <button class="btn sm" type="button" onclick="insertMd('\n> 引用说明\n')">引用</button>
               <button class="btn sm" type="button" onclick="insertMd('\n| 列1 | 列2 |\n| --- | --- |\n| 内容1 | 内容2 |\n')">表格</button>
+              <button class="btn sm" type="button" onclick="$('imgFileInput').click()">🖼️ 上传图片</button>
+              <input type="file" id="imgFileInput" accept="image/png,image/jpeg,image/gif,image/webp" style="display:none;" />
               <button class="btn sm" type="button" onclick="$('mdFileInput').click()">📂 导入 .md</button>
               <input type="file" id="mdFileInput" accept=".md,.markdown,.txt" style="display:none;" />
             </div>
@@ -835,6 +837,50 @@
     }
 
     $('editContent').addEventListener('input', updateMdPreview);
+
+    async function uploadImageFile(file) {
+      if (!file) return;
+      if (file.size > 5 * 1024 * 1024) {
+        toast('图片不能超过 5MB', 'err');
+        return;
+      }
+      const formData = new FormData();
+      formData.append('file', file, file.name || 'screenshot.png');
+      toast('正在上传图片...');
+      try {
+        const res = await fetch(`${API}/upload`, {
+          method: 'POST',
+          headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
+          body: formData
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.message || data.error || `上传失败 (${res.status})`);
+        insertMd(`\n![图片](${data.url})\n`);
+        toast('图片已上传并插入');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+    }
+
+    $('imgFileInput').addEventListener('change', e => {
+      const file = e.target.files[0];
+      uploadImageFile(file);
+      e.target.value = '';
+    });
+
+    // 支持在编辑器里直接 Cmd+V / Ctrl+V 粘贴截图自动上传
+    $('editContent').addEventListener('paste', e => {
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      for (const item of items) {
+        if (item.type && item.type.startsWith('image/')) {
+          e.preventDefault();
+          const file = item.getAsFile();
+          if (file) uploadImageFile(file);
+          return;
+        }
+      }
+    });
 
     $('mdFileInput').addEventListener('change', e => {
       const file = e.target.files[0];
