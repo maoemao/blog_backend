@@ -267,6 +267,42 @@
       background: var(--bg); color: var(--text); outline: none; font-size: 14px;
     }
     .chat-input-bar textarea:focus { border-color: var(--accent); }
+
+    /* 后台日志查看抽屉（仅登录后可见） */
+    .logs-drawer { width: 680px; max-width: 100%; }
+    .logs-filters {
+      padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--bg);
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    }
+    .logs-filters input[type="text"] {
+      flex: 1; min-width: 150px; padding: 5px 10px; border-radius: 7px;
+      border: 1px solid var(--border); background: var(--card); color: var(--text); font-size: 13px;
+    }
+    .logs-list {
+      flex: 1; overflow-y: auto; padding: 12px 16px;
+      display: flex; flex-direction: column; gap: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+    }
+    .log-row {
+      border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
+      background: var(--bg); display: flex; flex-direction: column; gap: 4px;
+    }
+    .log-row.lvl-WARNING { border-left: 3px solid #f59e0b; }
+    .log-row.lvl-ERROR { border-left: 3px solid var(--danger); background: var(--danger-soft); }
+    .log-row-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--muted); }
+    .log-tag {
+      padding: 1px 6px; border-radius: 4px; font-weight: 600; font-size: 11px;
+      border: 1px solid var(--border); background: var(--card); color: var(--text);
+    }
+    .log-tag.cat-sse { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+    .log-tag.cat-api { background: var(--code-bg); }
+    .log-tag.lvl-ERROR { color: var(--danger); border-color: var(--danger); }
+    .log-tag.lvl-WARNING { color: #d97706; border-color: #f59e0b; }
+    .log-msg { color: var(--text); word-break: break-word; line-height: 1.5; }
+    .log-meta {
+      color: var(--muted); font-size: 11px; white-space: pre-wrap; word-break: break-all;
+      background: var(--code-bg); padding: 6px 8px; border-radius: 6px; margin-top: 4px;
+    }
   </style>
 </head>
 <body>
@@ -279,6 +315,7 @@
       <button class="btn" id="themeBtn">🌙 深色</button>
       <span id="userBadge" style="font-size:13px;color:var(--muted);display:none;"></span>
       <button class="btn" id="chatEntryBtn" style="display:none;">✨ AI 助手</button>
+      <button class="btn" id="logsEntryBtn" style="display:none;">📋 后台日志</button>
       <button class="btn primary" id="newArticleBtn" style="display:none;">+ 写文章</button>
       <button class="btn" id="authBtn">管理员登录</button>
       <button class="btn danger" id="logoutBtn" style="display:none;">退出</button>
@@ -437,6 +474,35 @@
         <button class="btn danger" type="button" id="chatStopBtn" style="display:none;">停止</button>
         <button class="btn primary" type="submit" id="chatSendBtn">发送</button>
       </form>
+    </div>
+  </div>
+
+  <!-- 后台日志抽屉（仅登录后可见，查看 API 请求与 SSE 全生命周期） -->
+  <div class="chat-mask" id="logsDrawerMask">
+    <div class="chat-drawer logs-drawer">
+      <div class="chat-head">
+        <div class="chat-head-title">
+          <span>📋 后台运行日志</span>
+          <span class="chat-quota-pill" id="logsCountBadge">0 条</span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <label style="font-size:12px;color:var(--muted);display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+            <input type="checkbox" id="logsAutoRefresh" /> 5秒自动刷新
+          </label>
+          <button class="btn sm" type="button" id="logsRefreshBtn">刷新</button>
+          <button class="btn sm" type="button" id="logsCloseBtn">关闭</button>
+        </div>
+      </div>
+      <div class="logs-filters">
+        <button class="btn sm primary" type="button" data-log-filter="all">全部</button>
+        <button class="btn sm" type="button" data-log-filter="api">API 请求</button>
+        <button class="btn sm" type="button" data-log-filter="sse">SSE 连接</button>
+        <button class="btn sm" type="button" data-log-filter="error">仅错误</button>
+        <input type="text" id="logsSearchInput" placeholder="搜路径 / 模型 / IP / request_id..." />
+      </div>
+      <div class="logs-list" id="logsList">
+        <div class="empty" style="padding:32px 12px;">点击刷新加载后台日志</div>
+      </div>
     </div>
   </div>
 
@@ -652,6 +718,7 @@
       $('logoutBtn').style.display = loggedIn ? '' : 'none';
       $('newArticleBtn').style.display = loggedIn ? '' : 'none';
       $('chatEntryBtn').style.display = loggedIn ? '' : 'none';
+      $('logsEntryBtn').style.display = loggedIn ? '' : 'none';
       $('addCatBtn').style.display = loggedIn ? '' : 'none';
       $('addTagBtn').style.display = loggedIn ? '' : 'none';
       if (loggedIn) {
@@ -660,6 +727,7 @@
       } else {
         $('userBadge').style.display = 'none';
         closeChatDrawer();
+        closeLogsDrawer();
       }
     }
 
@@ -1300,6 +1368,89 @@
         e.preventDefault();
         $('chatForm').requestSubmit();
       }
+    });
+
+    // ===== 后台日志查看抽屉（仅登录后可见） =====
+    const logsState = {
+      filter: 'all', // all | api | sse | error
+      timer: null,
+    };
+
+    function openLogsDrawer() {
+      if (!state.token) { toast('请先登录管理员账号', 'err'); return; }
+      $('logsDrawerMask').classList.add('open');
+      fetchLogs();
+    }
+
+    function closeLogsDrawer() {
+      const mask = $('logsDrawerMask');
+      if (mask) mask.classList.remove('open');
+      if (logsState.timer) { clearInterval(logsState.timer); logsState.timer = null; }
+      const cb = $('logsAutoRefresh');
+      if (cb) cb.checked = false;
+    }
+
+    async function fetchLogs() {
+      if (!state.token) return;
+      const params = new URLSearchParams({ limit: '120' });
+      if (logsState.filter === 'api' || logsState.filter === 'sse') {
+        params.set('category', logsState.filter);
+      } else if (logsState.filter === 'error') {
+        params.set('level', 'ERROR');
+      }
+      const q = $('logsSearchInput').value.trim();
+      if (q) params.set('q', q);
+
+      try {
+        const data = await apiFetch(`/logs?${params}`);
+        const items = data.items || [];
+        $('logsCountBadge').textContent = `${items.length} 条`;
+        if (!items.length) {
+          $('logsList').innerHTML = '<div class="empty" style="padding:32px 12px;">暂无匹配的日志记录</div>';
+          return;
+        }
+        $('logsList').innerHTML = items.map(item => {
+          const cat = item.category || 'api';
+          const lvl = item.level || 'INFO';
+          const meta = item.meta || {};
+          const metaStr = Object.keys(meta).length ? JSON.stringify(meta, null, 2) : '';
+          return `
+            <div class="log-row lvl-${esc(lvl)}">
+              <div class="log-row-head">
+                <span>${esc(item.ts || '')}</span>
+                <span class="log-tag cat-${esc(cat)}">${esc(cat.toUpperCase())}</span>
+                <span class="log-tag lvl-${esc(lvl)}">${esc(item.event || lvl)}</span>
+                <span>#${esc(item.request_id || '-')}</span>
+                ${meta.ip ? `<span>IP: ${esc(meta.ip)}</span>` : ''}
+              </div>
+              <div class="log-msg">${esc(item.message || '')}</div>
+              ${metaStr ? `<details><summary style="cursor:pointer;color:var(--muted);font-size:11px;">详情字段</summary><div class="log-meta">${esc(metaStr)}</div></details>` : ''}
+            </div>
+          `;
+        }).join('');
+      } catch (err) {
+        $('logsList').innerHTML = `<div class="empty" style="padding:32px 12px;">加载失败：${esc(err.message)}</div>`;
+      }
+    }
+
+    $('logsEntryBtn').addEventListener('click', openLogsDrawer);
+    $('logsCloseBtn').addEventListener('click', closeLogsDrawer);
+    $('logsDrawerMask').addEventListener('click', e => { if (e.target === $('logsDrawerMask')) closeLogsDrawer(); });
+    $('logsRefreshBtn').addEventListener('click', fetchLogs);
+    $('logsSearchInput').addEventListener('keydown', e => { if (e.key === 'Enter') fetchLogs(); });
+    $('logsAutoRefresh').addEventListener('change', e => {
+      if (logsState.timer) { clearInterval(logsState.timer); logsState.timer = null; }
+      if (e.target.checked) {
+        fetchLogs();
+        logsState.timer = setInterval(fetchLogs, 5000);
+      }
+    });
+    document.querySelectorAll('[data-log-filter]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        logsState.filter = btn.getAttribute('data-log-filter');
+        document.querySelectorAll('[data-log-filter]').forEach(b => b.classList.toggle('primary', b === btn));
+        fetchLogs();
+      });
     });
 
     syncAuthUI();

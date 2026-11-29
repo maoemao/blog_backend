@@ -15,6 +15,7 @@ class Config:
     GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '')
     GEMINI_MODEL = os.environ.get('GEMINI_MODEL', 'gemini-3.8-flash')
     CHAT_DAILY_LIMIT = int(os.environ.get('CHAT_DAILY_LIMIT', '50'))
+    LOG_FILE = os.environ.get('LOG_FILE', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs', 'app.jsonl'))
 
 class TestConfig(Config):
     TESTING = True

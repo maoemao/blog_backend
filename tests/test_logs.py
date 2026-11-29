@@ -1,0 +1,53 @@
+from app.routes import chat as chat_routes
+from app.utils.logger import init_structured_logger
+
+
+def test_logs_requires_auth(client):
+    resp = client.get('/api/logs')
+    assert resp.status_code == 401
+
+
+def test_logs_capture_api_and_sse_lifecycle(client, auth_headers, app, tmp_path, monkeypatch):
+    log_file = tmp_path / 'test_app.jsonl'
+    init_structured_logger(str(log_file))
+
+    app.config['GEMINI_API_KEY'] = 'test-key'
+    app.config['CHAT_DAILY_LIMIT'] = 50
+
+    # 1. 触发一次普通 API 请求
+    r_api = client.get('/api/tags')
+    assert r_api.status_code == 200
+
+    # 2. 触发一次 SSE 流式对话
+    def fake_stream(api_key, model, payload):
+        yield '你好，'
+        yield '日志测试成功。'
+
+    monkeypatch.setattr(chat_routes, 'stream_gemini_sse', fake_stream)
+    r_sse = client.post(
+        '/api/chat',
+        headers=auth_headers,
+        json={'message': '测试日志记录', 'use_blog_context': False},
+    )
+    assert r_sse.status_code == 200
+    _ = r_sse.data  # 完整消费流式响应，触发 SSE_END
+
+    # 3. 验证按 SSE 分类筛选
+    resp_sse = client.get('/api/logs?category=sse&limit=20', headers=auth_headers)
+    assert resp_sse.status_code == 200
+    sse_items = resp_sse.get_json()['items']
+    sse_events = [item['event'] for item in sse_items]
+    assert 'SSE_START' in sse_events
+    assert 'SSE_FIRST_TOKEN' in sse_events
+    assert 'SSE_END' in sse_events
+
+    end_item = next(item for item in sse_items if item['event'] == 'SSE_END')
+    assert end_item['meta']['chunks'] == 2
+    assert end_item['meta']['chars'] == len('你好，日志测试成功。')
+
+    # 4. 验证按 API 分类筛选且不包含 /api/logs 自身刷屏
+    resp_api = client.get('/api/logs?category=api&limit=20', headers=auth_headers)
+    assert resp_api.status_code == 200
+    api_paths = [item['meta'].get('path') for item in resp_api.get_json()['items']]
+    assert '/api/tags' in api_paths
+    assert '/api/logs' not in api_paths

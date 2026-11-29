@@ -15,6 +15,8 @@ from app import db
 from app.models.article import Article
 from app.models.chat_usage import ChatUsage
 from app.utils.auth import get_current_user, jwt_required
+from app.utils.logger import get_client_ip, log_event
+from app.utils.middleware import get_request_id
 
 chat_bp = Blueprint('chat', __name__)
 
@@ -339,100 +341,199 @@ def chat_stream():
     # 预先在请求上下文内查好博客文章，避免流式生成器中长期占用 DB 会话
     blog_articles = _search_blog_articles(latest_user_msg) if use_blog_context else []
     gemini_payload = _build_gemini_payload(messages, blog_articles)
+    req_id = get_request_id() or '-'
+    client_ip = get_client_ip(request)
+    username = user.username
+    matched_count = sum(1 for a in blog_articles if a.get('matched_by_keyword'))
 
     @stream_with_context
     def generate():
-        # 1) AG-UI 生命周期开始 + 推送最新额度快照
-        yield _sse_event({
-            'type': 'RUN_STARTED',
-            'threadId': thread_id,
-            'runId': run_id,
-        })
-        yield _sse_event({
-            'type': 'STATE_SNAPSHOT',
-            'snapshot': {
-                'quota': quota_snapshot,
+        stream_start = time.time()
+        ttft_ms = None
+        chunk_count = 0
+        char_count = 0
+        completed = False
+        errored = False
+
+        log_event(
+            category='sse',
+            event='SSE_START',
+            request_id=req_id,
+            message=f'用户 {username} 发起流式对话（模型: {model}，命中笔记: {matched_count} 篇）',
+            meta={
+                'user': username,
+                'ip': client_ip,
                 'model': model,
+                'thread_id': thread_id,
+                'run_id': run_id,
+                'use_blog_context': use_blog_context,
+                'matched_articles': matched_count,
+                'query_preview': latest_user_msg[:80],
             },
-        })
-
-        # 2) 如果开启了站内博客检索，推送 AG-UI Step + Tool Call 事件，让前端可视化 Agent 检索过程
-        if use_blog_context:
-            tool_call_id = f'tc_{uuid.uuid4().hex[:10]}'
-            yield _sse_event({
-                'type': 'STEP_STARTED',
-                'stepName': 'search_blog_articles',
-            })
-            yield _sse_event({
-                'type': 'TOOL_CALL_START',
-                'toolCallId': tool_call_id,
-                'toolCallName': 'search_blog_articles',
-                'parentMessageId': message_id,
-            })
-            yield _sse_event({
-                'type': 'TOOL_CALL_ARGS',
-                'toolCallId': tool_call_id,
-                'delta': json.dumps({'query': latest_user_msg}, ensure_ascii=False),
-            })
-            yield _sse_event({
-                'type': 'TOOL_CALL_END',
-                'toolCallId': tool_call_id,
-            })
-            yield _sse_event({
-                'type': 'TOOL_CALL_RESULT',
-                'toolCallId': tool_call_id,
-                'messageId': f'tool_msg_{uuid.uuid4().hex[:10]}',
-                'role': 'tool',
-                'content': json.dumps([
-                    {
-                        'id': a['id'],
-                        'title': a['title'],
-                        'category': a['category'],
-                        'matched': a['matched_by_keyword'],
-                    }
-                    for a in blog_articles
-                ], ensure_ascii=False),
-            })
-            yield _sse_event({
-                'type': 'STEP_FINISHED',
-                'stepName': 'search_blog_articles',
-            })
-
-        # 3) 流式调用 Gemini API，并按 AG-UI TEXT_MESSAGE_* 规范逐块推送
-        yield _sse_event({
-            'type': 'TEXT_MESSAGE_START',
-            'messageId': message_id,
-            'role': 'assistant',
-        })
+        )
 
         try:
-            for delta in stream_gemini_sse(api_key, model, gemini_payload):
+            # 1) AG-UI 生命周期开始 + 推送最新额度快照
+            yield _sse_event({
+                'type': 'RUN_STARTED',
+                'threadId': thread_id,
+                'runId': run_id,
+            })
+            yield _sse_event({
+                'type': 'STATE_SNAPSHOT',
+                'snapshot': {
+                    'quota': quota_snapshot,
+                    'model': model,
+                },
+            })
+
+            # 2) 如果开启了站内博客检索，推送 AG-UI Step + Tool Call 事件，让前端可视化 Agent 检索过程
+            if use_blog_context:
+                tool_call_id = f'tc_{uuid.uuid4().hex[:10]}'
                 yield _sse_event({
-                    'type': 'TEXT_MESSAGE_CONTENT',
-                    'messageId': message_id,
-                    'delta': delta,
+                    'type': 'STEP_STARTED',
+                    'stepName': 'search_blog_articles',
                 })
-        except Exception as exc:
+                yield _sse_event({
+                    'type': 'TOOL_CALL_START',
+                    'toolCallId': tool_call_id,
+                    'toolCallName': 'search_blog_articles',
+                    'parentMessageId': message_id,
+                })
+                yield _sse_event({
+                    'type': 'TOOL_CALL_ARGS',
+                    'toolCallId': tool_call_id,
+                    'delta': json.dumps({'query': latest_user_msg}, ensure_ascii=False),
+                })
+                yield _sse_event({
+                    'type': 'TOOL_CALL_END',
+                    'toolCallId': tool_call_id,
+                })
+                yield _sse_event({
+                    'type': 'TOOL_CALL_RESULT',
+                    'toolCallId': tool_call_id,
+                    'messageId': f'tool_msg_{uuid.uuid4().hex[:10]}',
+                    'role': 'tool',
+                    'content': json.dumps([
+                        {
+                            'id': a['id'],
+                            'title': a['title'],
+                            'category': a['category'],
+                            'matched': a['matched_by_keyword'],
+                        }
+                        for a in blog_articles
+                    ], ensure_ascii=False),
+                })
+                yield _sse_event({
+                    'type': 'STEP_FINISHED',
+                    'stepName': 'search_blog_articles',
+                })
+
+            # 3) 流式调用 Gemini API，并按 AG-UI TEXT_MESSAGE_* 规范逐块推送
+            yield _sse_event({
+                'type': 'TEXT_MESSAGE_START',
+                'messageId': message_id,
+                'role': 'assistant',
+            })
+
+            try:
+                for delta in stream_gemini_sse(api_key, model, gemini_payload):
+                    if ttft_ms is None:
+                        ttft_ms = round((time.time() - stream_start) * 1000, 1)
+                        log_event(
+                            category='sse',
+                            event='SSE_FIRST_TOKEN',
+                            request_id=req_id,
+                            message=f'首字返回 TTFT={ttft_ms}ms（模型: {model}）',
+                            meta={
+                                'model': model,
+                                'thread_id': thread_id,
+                                'run_id': run_id,
+                                'ttft_ms': ttft_ms,
+                            },
+                        )
+                    chunk_count += 1
+                    char_count += len(delta)
+                    yield _sse_event({
+                        'type': 'TEXT_MESSAGE_CONTENT',
+                        'messageId': message_id,
+                        'delta': delta,
+                    })
+            except Exception as exc:
+                errored = True
+                total_ms = round((time.time() - stream_start) * 1000, 1)
+                log_event(
+                    category='sse',
+                    event='SSE_ERROR',
+                    level='ERROR',
+                    request_id=req_id,
+                    message=f'流式生成失败 ({total_ms}ms): {str(exc)[:160]}',
+                    meta={
+                        'model': model,
+                        'thread_id': thread_id,
+                        'run_id': run_id,
+                        'total_ms': total_ms,
+                        'error': str(exc)[:300],
+                    },
+                )
+                yield _sse_event({
+                    'type': 'TEXT_MESSAGE_END',
+                    'messageId': message_id,
+                })
+                yield _sse_event({
+                    'type': 'RUN_ERROR',
+                    'message': str(exc),
+                    'code': 'GEMINI_STREAM_ERROR',
+                })
+                return
+
             yield _sse_event({
                 'type': 'TEXT_MESSAGE_END',
                 'messageId': message_id,
             })
             yield _sse_event({
-                'type': 'RUN_ERROR',
-                'message': str(exc),
-                'code': 'GEMINI_STREAM_ERROR',
+                'type': 'RUN_FINISHED',
+                'threadId': thread_id,
+                'runId': run_id,
             })
-            return
-
-        yield _sse_event({
-            'type': 'TEXT_MESSAGE_END',
-            'messageId': message_id,
-        })
-        yield _sse_event({
-            'type': 'RUN_FINISHED',
-            'threadId': thread_id,
-            'runId': run_id,
-        })
+            completed = True
+            total_ms = round((time.time() - stream_start) * 1000, 1)
+            log_event(
+                category='sse',
+                event='SSE_END',
+                request_id=req_id,
+                message=f'流式对话完成：总耗时 {total_ms}ms，TTFT {ttft_ms or 0}ms，输出 {char_count} 字（{chunk_count} chunks）',
+                meta={
+                    'user': username,
+                    'model': model,
+                    'thread_id': thread_id,
+                    'run_id': run_id,
+                    'ttft_ms': ttft_ms,
+                    'total_ms': total_ms,
+                    'chunks': chunk_count,
+                    'chars': char_count,
+                    'quota_remaining': quota_snapshot['remaining'],
+                },
+            )
+        finally:
+            if not completed and not errored:
+                total_ms = round((time.time() - stream_start) * 1000, 1)
+                log_event(
+                    category='sse',
+                    event='SSE_ABORTED',
+                    level='WARNING',
+                    request_id=req_id,
+                    message=f'客户端中途断开或手动停止（已耗时 {total_ms}ms，已输出 {char_count} 字）',
+                    meta={
+                        'user': username,
+                        'model': model,
+                        'thread_id': thread_id,
+                        'run_id': run_id,
+                        'total_ms': total_ms,
+                        'chunks': chunk_count,
+                        'chars': char_count,
+                    },
+                )
 
     headers = {
         'Cache-Control': 'no-cache, no-transform',

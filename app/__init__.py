@@ -49,6 +49,9 @@ def create_app(config_class=Config):
     db.init_app(app)
     Swagger(app, config=swagger_config, template=swagger_template)
 
+    from app.utils.logger import init_structured_logger
+    init_structured_logger(app.config['LOG_FILE'])
+
     from app.utils.middleware import RequestMiddleware
     RequestMiddleware(app)
 
@@ -59,6 +62,7 @@ def create_app(config_class=Config):
     from app.routes.comments import comments_bp
     from app.routes.upload import upload_bp
     from app.routes.chat import chat_bp
+    from app.routes.logs import logs_bp
 
     app.register_blueprint(auth_bp, url_prefix='/api/auth')
     app.register_blueprint(articles_bp, url_prefix='/api')
@@ -67,6 +71,7 @@ def create_app(config_class=Config):
     app.register_blueprint(comments_bp, url_prefix='/api')
     app.register_blueprint(upload_bp)
     app.register_blueprint(chat_bp, url_prefix='/api')
+    app.register_blueprint(logs_bp, url_prefix='/api')
 
     from app import models  # noqa: F401
     with app.app_context():
