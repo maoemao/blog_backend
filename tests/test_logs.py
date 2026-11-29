@@ -32,7 +32,7 @@ def test_logs_capture_api_and_sse_lifecycle(client, auth_headers, app, tmp_path,
     assert r_sse.status_code == 200
     _ = r_sse.data  # 完整消费流式响应，触发 SSE_END
 
-    # 3. 验证按 SSE 分类筛选
+    # 3. 验证按 SSE 分类筛选并包含完整 response 回复文本
     resp_sse = client.get('/api/logs?category=sse&limit=20', headers=auth_headers)
     assert resp_sse.status_code == 200
     sse_items = resp_sse.get_json()['items']
@@ -44,10 +44,15 @@ def test_logs_capture_api_and_sse_lifecycle(client, auth_headers, app, tmp_path,
     end_item = next(item for item in sse_items if item['event'] == 'SSE_END')
     assert end_item['meta']['chunks'] == 2
     assert end_item['meta']['chars'] == len('你好，日志测试成功。')
+    assert end_item['meta']['response'] == '你好，日志测试成功。'
 
-    # 4. 验证按 API 分类筛选且不包含 /api/logs 自身刷屏
+    # 4. 验证按 API 分类筛选包含 response 响应体，且不包含 /api/logs 自身刷屏
     resp_api = client.get('/api/logs?category=api&limit=20', headers=auth_headers)
     assert resp_api.status_code == 200
-    api_paths = [item['meta'].get('path') for item in resp_api.get_json()['items']]
+    api_items = resp_api.get_json()['items']
+    api_paths = [item['meta'].get('path') for item in api_items]
     assert '/api/tags' in api_paths
     assert '/api/logs' not in api_paths
+    tags_log = next(item for item in api_items if item['meta'].get('path') == '/api/tags')
+    assert 'response' in tags_log['meta']
+    assert isinstance(tags_log['meta']['response'], list)

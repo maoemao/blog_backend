@@ -352,6 +352,7 @@ def chat_stream():
         ttft_ms = None
         chunk_count = 0
         char_count = 0
+        reply_chunks = []
         completed = False
         errored = False
 
@@ -454,6 +455,8 @@ def chat_stream():
                         )
                     chunk_count += 1
                     char_count += len(delta)
+                    if char_count <= 2500:
+                        reply_chunks.append(delta)
                     yield _sse_event({
                         'type': 'TEXT_MESSAGE_CONTENT',
                         'messageId': message_id,
@@ -498,6 +501,9 @@ def chat_stream():
             })
             completed = True
             total_ms = round((time.time() - stream_start) * 1000, 1)
+            full_reply = ''.join(reply_chunks)
+            if char_count > len(full_reply):
+                full_reply += f'...(truncated, total {char_count} chars)'
             log_event(
                 category='sse',
                 event='SSE_END',
@@ -513,11 +519,13 @@ def chat_stream():
                     'chunks': chunk_count,
                     'chars': char_count,
                     'quota_remaining': quota_snapshot['remaining'],
+                    'response': full_reply,
                 },
             )
         finally:
             if not completed and not errored:
                 total_ms = round((time.time() - stream_start) * 1000, 1)
+                partial_reply = ''.join(reply_chunks)
                 log_event(
                     category='sse',
                     event='SSE_ABORTED',
@@ -532,6 +540,7 @@ def chat_stream():
                         'total_ms': total_ms,
                         'chunks': chunk_count,
                         'chars': char_count,
+                        'response': partial_reply,
                     },
                 )
 
