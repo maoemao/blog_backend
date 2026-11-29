@@ -35,7 +35,7 @@ def _get_gemini_api_key():
 
 
 def _get_gemini_model():
-    return (current_app.config.get('GEMINI_MODEL') or os.environ.get('GEMINI_MODEL') or 'gemini-2.5-flash').strip()
+    return (current_app.config.get('GEMINI_MODEL') or os.environ.get('GEMINI_MODEL') or 'gemini-3.8-flash').strip()
 
 
 def _sse_event(payload: dict) -> str:
@@ -400,7 +400,6 @@ def chat_stream():
 
     headers = {
         'Cache-Control': 'no-cache, no-transform',
-        'Connection': 'keep-alive',
         'X-Accel-Buffering': 'no',
     }
     return Response(generate(), mimetype='text/event-stream; charset=utf-8', headers=headers)
