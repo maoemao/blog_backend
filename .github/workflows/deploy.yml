@@ -42,10 +42,16 @@ jobs:
             -e "ssh -i ~/.ssh/deploy_key -p $SERVER_PORT" \
             ./ "$SERVER_USER@$SERVER_HOST:$DEPLOY_PATH"
 
-          # 安装/更新依赖并平滑重启后台服务
+          # 安装/更新依赖、同步 systemd 服务配置并重启后台服务
           ssh -i ~/.ssh/deploy_key -p "$SERVER_PORT" "$SERVER_USER@$SERVER_HOST" "
+            set -e
             cd $DEPLOY_PATH
             if [ ! -d venv ]; then python3 -m venv venv; fi
             ./venv/bin/pip install -q -r requirements.txt
+            if [ -f deploy/blog-backend.service ]; then
+              cp deploy/blog-backend.service /etc/systemd/system/blog-backend.service
+              systemctl daemon-reload
+            fi
             systemctl restart blog-backend
+            systemctl is-active --quiet blog-backend
           "

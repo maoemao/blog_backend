@@ -200,7 +200,73 @@
       .md-split { grid-template-columns: 1fr; height: auto; }
       .md-edit-pane textarea { min-height: 240px; }
       .md-preview-pane { min-height: 240px; max-height: 360px; }
+      .chat-drawer { width: 100% !important; }
     }
+
+    /* AI 聊天抽屉（仅登录后可见，AG-UI + SSE） */
+    .chat-mask {
+      position: fixed; inset: 0; background: rgba(0,0,0,0.38);
+      display: none; justify-content: flex-end; z-index: 55;
+    }
+    .chat-mask.open { display: flex; }
+    .chat-drawer {
+      width: 480px; max-width: 100%; height: 100vh;
+      background: var(--card); border-left: 1px solid var(--border);
+      display: flex; flex-direction: column;
+      box-shadow: -8px 0 28px rgba(0,0,0,0.16);
+    }
+    .chat-head {
+      padding: 14px 18px; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .chat-head-title { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15.5px; }
+    .chat-quota-pill {
+      font-size: 12px; font-weight: 500; padding: 2px 9px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent); border: 1px solid var(--border);
+    }
+    .chat-toolbar {
+      padding: 8px 18px; border-bottom: 1px solid var(--border);
+      background: var(--bg); font-size: 12.5px; color: var(--muted);
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+    }
+    .chat-toolbar label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+    .chat-messages {
+      flex: 1; overflow-y: auto; padding: 16px 18px;
+      display: flex; flex-direction: column; gap: 14px;
+    }
+    .chat-msg { display: flex; flex-direction: column; gap: 6px; max-width: 92%; }
+    .chat-msg.user { align-self: flex-end; }
+    .chat-msg.assistant { align-self: flex-start; width: 100%; max-width: 100%; }
+    .chat-bubble {
+      padding: 10px 14px; border-radius: 12px; font-size: 14px; line-height: 1.65;
+      border: 1px solid var(--border); background: var(--bg);
+    }
+    .chat-msg.user .chat-bubble {
+      background: var(--accent); color: #fff; border-color: var(--accent);
+      white-space: pre-wrap;
+    }
+    .chat-tool-badge {
+      font-size: 12px; color: var(--muted); background: var(--accent-soft);
+      border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
+    }
+    .chat-debug-box {
+      border-top: 1px solid var(--border); background: var(--code-bg);
+      max-height: 150px; overflow-y: auto; padding: 8px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+      color: var(--muted); display: none;
+    }
+    .chat-debug-box.open { display: block; }
+    .chat-debug-line { margin-bottom: 3px; word-break: break-all; }
+    .chat-input-bar {
+      padding: 12px 16px; border-top: 1px solid var(--border);
+      display: flex; gap: 8px; align-items: flex-end; background: var(--card);
+    }
+    .chat-input-bar textarea {
+      flex: 1; min-height: 42px; max-height: 120px; resize: none;
+      padding: 9px 12px; border-radius: 9px; border: 1px solid var(--border);
+      background: var(--bg); color: var(--text); outline: none; font-size: 14px;
+    }
+    .chat-input-bar textarea:focus { border-color: var(--accent); }
   </style>
 </head>
 <body>
@@ -212,6 +278,7 @@
       <a class="btn" href="/api-docs/" target="_blank">Swagger API</a>
       <button class="btn" id="themeBtn">🌙 深色</button>
       <span id="userBadge" style="font-size:13px;color:var(--muted);display:none;"></span>
+      <button class="btn" id="chatEntryBtn" style="display:none;">✨ AI 助手</button>
       <button class="btn primary" id="newArticleBtn" style="display:none;">+ 写文章</button>
       <button class="btn" id="authBtn">管理员登录</button>
       <button class="btn danger" id="logoutBtn" style="display:none;">退出</button>
@@ -340,6 +407,35 @@
           <input type="text" id="metaSlug" required placeholder="例如：devops" />
         </div>
         <button class="btn primary" type="submit" style="width:100%;">确认创建</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- AI 助手抽屉（仅登录后可见，基于 AG-UI + SSE） -->
+  <div class="chat-mask" id="chatDrawerMask">
+    <div class="chat-drawer">
+      <div class="chat-head">
+        <div class="chat-head-title">
+          <span>✨ 博客 AI 助手</span>
+          <span class="chat-quota-pill" id="chatQuotaBadge">今日剩余 --/50</span>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button class="btn sm" type="button" id="chatClearBtn">清空</button>
+          <button class="btn sm" type="button" id="chatCloseBtn">关闭</button>
+        </div>
+      </div>
+      <div class="chat-toolbar">
+        <label><input type="checkbox" id="chatUseBlogCtx" checked /> 结合本站博客检索</label>
+        <label><input type="checkbox" id="chatShowEvents" /> 显示 AG-UI 事件流</label>
+      </div>
+      <div class="chat-messages" id="chatMessages">
+        <div class="empty" style="padding:32px 12px;">已接入 Gemini API（AG-UI + SSE 流式输出）。<br />直接提问，或让我结合你的博客笔记回答～</div>
+      </div>
+      <div class="chat-debug-box" id="chatDebugBox"></div>
+      <form class="chat-input-bar" id="chatForm">
+        <textarea id="chatInput" rows="1" placeholder="输入问题（Enter 发送，Shift+Enter 换行）..."></textarea>
+        <button class="btn danger" type="button" id="chatStopBtn" style="display:none;">停止</button>
+        <button class="btn primary" type="submit" id="chatSendBtn">发送</button>
       </form>
     </div>
   </div>
@@ -555,6 +651,7 @@
       $('authBtn').style.display = loggedIn ? 'none' : '';
       $('logoutBtn').style.display = loggedIn ? '' : 'none';
       $('newArticleBtn').style.display = loggedIn ? '' : 'none';
+      $('chatEntryBtn').style.display = loggedIn ? '' : 'none';
       $('addCatBtn').style.display = loggedIn ? '' : 'none';
       $('addTagBtn').style.display = loggedIn ? '' : 'none';
       if (loggedIn) {
@@ -562,10 +659,14 @@
         $('userBadge').textContent = `👤 ${state.user.username}`;
       } else {
         $('userBadge').style.display = 'none';
+        closeChatDrawer();
       }
     }
 
     function logout(notify = true) {
+      if (chatState.abortController) chatState.abortController.abort();
+      chatState.messages = [];
+      chatState.threadId = '';
       state.token = '';
       state.user = null;
       localStorage.removeItem('blog_token');
@@ -993,6 +1094,213 @@
     $('newArticleBtn').addEventListener('click', () => openEditor());
     $('addCatBtn').addEventListener('click', () => openMetaModal('categories'));
     $('addTagBtn').addEventListener('click', () => openMetaModal('tags'));
+
+    // ===== AI 助手（仅登录后可见，基于 POST + ReadableStream 消费 AG-UI SSE） =====
+    const chatState = {
+      threadId: '',
+      messages: [], // [{ role: 'user'|'assistant', content: '', toolSummary: '' }]
+      streaming: false,
+      abortController: null,
+      quota: null,
+    };
+
+    function updateQuotaBadge(q) {
+      if (!q) return;
+      chatState.quota = q;
+      $('chatQuotaBadge').textContent = `今日剩余 ${q.remaining}/${q.limit}`;
+    }
+
+    async function fetchChatQuota() {
+      if (!state.token) return;
+      try {
+        const q = await apiFetch('/chat/quota');
+        updateQuotaBadge(q);
+      } catch (err) {
+        $('chatQuotaBadge').textContent = '额度获取失败';
+      }
+    }
+
+    function openChatDrawer() {
+      if (!state.token) { toast('请先登录管理员账号', 'err'); return; }
+      $('chatDrawerMask').classList.add('open');
+      fetchChatQuota();
+      $('chatInput').focus();
+    }
+
+    function closeChatDrawer() {
+      const mask = $('chatDrawerMask');
+      if (mask) mask.classList.remove('open');
+    }
+
+    function appendAgUiLog(evt) {
+      const box = $('chatDebugBox');
+      const line = document.createElement('div');
+      line.className = 'chat-debug-line';
+      const summary = evt.type === 'TEXT_MESSAGE_CONTENT'
+        ? `[${evt.type}] delta=${JSON.stringify(evt.delta)}`
+        : `[${evt.type}] ${JSON.stringify(evt).slice(0, 160)}`;
+      line.textContent = summary;
+      box.appendChild(line);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function renderChatMessages() {
+      const wrap = $('chatMessages');
+      if (!chatState.messages.length) {
+        wrap.innerHTML = '<div class="empty" style="padding:32px 12px;">已接入 Gemini API（AG-UI + SSE 流式输出）。<br />直接提问，或让我结合你的博客笔记回答～</div>';
+        return;
+      }
+      wrap.innerHTML = chatState.messages.map(m => {
+        if (m.role === 'user') {
+          return `<div class="chat-msg user"><div class="chat-bubble">${esc(m.content)}</div></div>`;
+        }
+        const toolHtml = m.toolSummary ? `<div class="chat-tool-badge">${esc(m.toolSummary)}</div>` : '';
+        const bodyHtml = m.content
+          ? `<div class="chat-bubble markdown-body">${renderMarkdown(m.content)}</div>`
+          : `<div class="chat-bubble" style="color:var(--muted);">思考中...</div>`;
+        return `<div class="chat-msg assistant">${toolHtml}${bodyHtml}</div>`;
+      }).join('');
+      wrap.scrollTop = wrap.scrollHeight;
+    }
+
+    function setChatStreaming(running) {
+      chatState.streaming = running;
+      $('chatSendBtn').style.display = running ? 'none' : '';
+      $('chatStopBtn').style.display = running ? '' : 'none';
+      $('chatInput').disabled = running;
+    }
+
+    async function sendChatMessage(text) {
+      if (!text || chatState.streaming) return;
+      if (!state.token) { toast('请先登录', 'err'); return; }
+
+      chatState.messages.push({ role: 'user', content: text });
+      const assistantMsg = { role: 'assistant', content: '', toolSummary: '' };
+      chatState.messages.push(assistantMsg);
+      renderChatMessages();
+
+      const controller = new AbortController();
+      chatState.abortController = controller;
+      setChatStreaming(true);
+
+      try {
+        const history = chatState.messages
+          .slice(0, -1)
+          .map(m => ({ role: m.role, content: m.content }));
+
+        const res = await fetch(`${API}/chat`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${state.token}`,
+          },
+          body: JSON.stringify({
+            threadId: chatState.threadId || undefined,
+            use_blog_context: $('chatUseBlogCtx').checked,
+            messages: history,
+          }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          if (res.status === 401) {
+            logout(false);
+            throw new Error('登录已过期，请重新登录');
+          }
+          if (errData.quota) updateQuotaBadge(errData.quota);
+          throw new Error(errData.message || `请求失败 (${res.status})`);
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const blocks = buffer.split('\n\n');
+          buffer = blocks.pop() || '';
+
+          for (const block of blocks) {
+            const line = block.split('\n').find(l => l.startsWith('data:'));
+            if (!line) continue;
+            let evt;
+            try { evt = JSON.parse(line.slice(5).trim()); } catch { continue; }
+            appendAgUiLog(evt);
+
+            if (evt.type === 'RUN_STARTED' && evt.threadId) {
+              chatState.threadId = evt.threadId;
+            } else if (evt.type === 'STATE_SNAPSHOT' && evt.snapshot?.quota) {
+              updateQuotaBadge(evt.snapshot.quota);
+            } else if (evt.type === 'TOOL_CALL_START') {
+              assistantMsg.toolSummary = '🔍 正在检索本站博客笔记...';
+              renderChatMessages();
+            } else if (evt.type === 'TOOL_CALL_RESULT') {
+              try {
+                const docs = JSON.parse(evt.content || '[]');
+                const matched = docs.filter(d => d.matched);
+                assistantMsg.toolSummary = matched.length
+                  ? `🔍 已检索站内笔记：命中 ${matched.length} 篇（${matched.map(d => '《' + d.title + '》').join('、')}）`
+                  : (docs.length ? `🔍 未命中关键词，已附带最近 ${docs.length} 篇笔记上下文` : '🔍 站内暂无相关笔记，直接作答');
+              } catch {
+                assistantMsg.toolSummary = '🔍 已完成站内检索';
+              }
+              renderChatMessages();
+            } else if (evt.type === 'TEXT_MESSAGE_CONTENT' && evt.delta) {
+              assistantMsg.content += evt.delta;
+              renderChatMessages();
+            } else if (evt.type === 'RUN_ERROR') {
+              assistantMsg.content += `\n\n> ⚠️ ${evt.message || '流式生成出错'}`;
+              renderChatMessages();
+            }
+          }
+        }
+      } catch (err) {
+        if (err.name === 'AbortError') {
+          assistantMsg.content += assistantMsg.content ? '\n\n*(已手动停止生成)*' : '*(已取消)*';
+        } else {
+          assistantMsg.content = `⚠️ ${err.message}`;
+          toast(err.message, 'err');
+        }
+        renderChatMessages();
+      } finally {
+        chatState.abortController = null;
+        setChatStreaming(false);
+      }
+    }
+
+    $('chatEntryBtn').addEventListener('click', openChatDrawer);
+    $('chatCloseBtn').addEventListener('click', closeChatDrawer);
+    $('chatDrawerMask').addEventListener('click', e => { if (e.target === $('chatDrawerMask')) closeChatDrawer(); });
+    $('chatClearBtn').addEventListener('click', () => {
+      if (chatState.streaming) return;
+      chatState.messages = [];
+      chatState.threadId = '';
+      $('chatDebugBox').innerHTML = '';
+      renderChatMessages();
+    });
+    $('chatShowEvents').addEventListener('change', e => {
+      $('chatDebugBox').classList.toggle('open', e.target.checked);
+    });
+    $('chatStopBtn').addEventListener('click', () => {
+      if (chatState.abortController) chatState.abortController.abort();
+    });
+    $('chatForm').addEventListener('submit', e => {
+      e.preventDefault();
+      const text = $('chatInput').value.trim();
+      if (!text) return;
+      $('chatInput').value = '';
+      sendChatMessage(text);
+    });
+    $('chatInput').addEventListener('keydown', e => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        $('chatForm').requestSubmit();
+      }
+    });
 
     syncAuthUI();
     loadMeta().then(loadArticles);
