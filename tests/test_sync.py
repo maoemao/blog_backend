@@ -65,7 +65,9 @@ def test_sync_github_idempotent_create_skip_update(client, auth_headers, monkeyp
 
 
 def test_sync_fallback_to_local_docs(client, auth_headers, app, tmp_path, monkeypatch):
-    (tmp_path / 'hello.md').write_text('# 本地回退测试\n\n内容来自本地目录。', encoding='utf-8')
+    sub = tmp_path / 'AI聊天模块'
+    sub.mkdir()
+    (sub / 'hello.md').write_text('# 本地回退测试\n\n内容来自本地目录。', encoding='utf-8')
     app.config['LOCAL_DOCS_DIR'] = str(tmp_path)
 
     def fail_github(*args, **kwargs):
@@ -79,3 +81,8 @@ def test_sync_fallback_to_local_docs(client, auth_headers, app, tmp_path, monkey
     assert data['source'] == 'local'
     assert data['created'] == 1
     assert 'fallback_note' in data
+
+    art = Article.query.filter_by(title='本地回退测试').first()
+    assert art is not None
+    assert art.category is not None
+    assert art.category.name == 'AI聊天模块'

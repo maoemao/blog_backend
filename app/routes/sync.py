@@ -53,8 +53,22 @@ def _slugify(name: str) -> str:
     return 'tag-' + hashlib.md5(name.encode('utf-8')).hexdigest()[:8]
 
 
-def _parse_markdown_doc(source_path: str, raw_text: str):
-    """解析 Markdown 文档的可选 YAML Frontmatter、标题、分类、标签与正文"""
+def _infer_category_from_path(source_path: str, base_dir: str = 'docs/blog'):
+    """当文档未在 Frontmatter 中指定 category 时，自动取 base_dir 下的一级子文件夹名作为分类"""
+    norm_path = (source_path or '').replace('\\', '/').strip('/')
+    norm_base = (base_dir or '').replace('\\', '/').strip('/')
+    if norm_base and norm_path.startswith(norm_base + '/'):
+        rel = norm_path[len(norm_base) + 1:]
+    else:
+        rel = norm_path
+    parts = [p for p in rel.split('/') if p]
+    if len(parts) >= 2:
+        return parts[0][:50]
+    return None
+
+
+def _parse_markdown_doc(source_path: str, raw_text: str, base_dir: str = 'docs/blog'):
+    """解析 Markdown 文档的可选 YAML Frontmatter、标题、分类（支持子目录自动映射）、标签与正文"""
     text = (raw_text or '').replace('\r\n', '\n').strip()
     meta = {}
     body = text
@@ -86,7 +100,7 @@ def _parse_markdown_doc(source_path: str, raw_text: str):
             basename = os.path.basename(source_path)
             title = re.sub(r'\.(md|markdown)$', '', basename, flags=re.IGNORECASE)
 
-    category_name = (meta.get('category') or '').strip() or None
+    category_name = (meta.get('category') or '').strip() or _infer_category_from_path(source_path, base_dir=base_dir)
     tag_names = meta.get('tags') or []
 
     return {
@@ -252,7 +266,7 @@ def sync_github_articles():
     items = []
 
     for source_path, raw_text in docs:
-        parsed = _parse_markdown_doc(source_path, raw_text)
+        parsed = _parse_markdown_doc(source_path, raw_text, base_dir=dir_path)
         hash_payload = json.dumps(parsed, ensure_ascii=False, sort_keys=True)
         content_hash = hashlib.sha256(hash_payload.encode('utf-8')).hexdigest()
 
