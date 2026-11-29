@@ -17,6 +17,16 @@ class Config:
     CHAT_DAILY_LIMIT = int(os.environ.get('CHAT_DAILY_LIMIT', '50'))
     LOG_FILE = os.environ.get('LOG_FILE', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs', 'app.jsonl'))
 
+    # GitHub Markdown 文章同步配置（默认同步本仓库 docs/blog，私有仓库可配 GITHUB_TOKEN 或自动回退本地目录）
+    GITHUB_SYNC_REPO = os.environ.get('GITHUB_SYNC_REPO', 'maoemao/blog_backend')
+    GITHUB_SYNC_BRANCH = os.environ.get('GITHUB_SYNC_BRANCH', 'main')
+    GITHUB_SYNC_PATH = os.environ.get('GITHUB_SYNC_PATH', 'docs/blog')
+    GITHUB_TOKEN = os.environ.get('GITHUB_TOKEN', '')
+    LOCAL_DOCS_DIR = os.environ.get(
+        'LOCAL_DOCS_DIR',
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), 'docs', 'blog'),
+    )
+
 class TestConfig(Config):
     TESTING = True
     SQLALCHEMY_DATABASE_URI = 'sqlite:///:memory:'

@@ -316,6 +316,7 @@
       <span id="userBadge" style="font-size:13px;color:var(--muted);display:none;"></span>
       <button class="btn" id="chatEntryBtn" style="display:none;">✨ AI 助手</button>
       <button class="btn" id="logsEntryBtn" style="display:none;">📋 后台日志</button>
+      <button class="btn" id="syncGithubBtn" style="display:none;">🔄 同步文章</button>
       <button class="btn primary" id="newArticleBtn" style="display:none;">+ 写文章</button>
       <button class="btn" id="authBtn">管理员登录</button>
       <button class="btn danger" id="logoutBtn" style="display:none;">退出</button>
@@ -719,6 +720,7 @@
       $('newArticleBtn').style.display = loggedIn ? '' : 'none';
       $('chatEntryBtn').style.display = loggedIn ? '' : 'none';
       $('logsEntryBtn').style.display = loggedIn ? '' : 'none';
+      $('syncGithubBtn').style.display = loggedIn ? '' : 'none';
       $('addCatBtn').style.display = loggedIn ? '' : 'none';
       $('addTagBtn').style.display = loggedIn ? '' : 'none';
       if (loggedIn) {
@@ -1451,6 +1453,27 @@
         document.querySelectorAll('[data-log-filter]').forEach(b => b.classList.toggle('primary', b === btn));
         fetchLogs();
       });
+    });
+
+    // ===== 一键从 GitHub 同步 Markdown 文章 =====
+    $('syncGithubBtn').addEventListener('click', async () => {
+      if (!state.token) { toast('请先登录管理员账号', 'err'); return; }
+      const btn = $('syncGithubBtn');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = '🔄 同步中...';
+      try {
+        const data = await apiFetch('/articles/sync-github', { method: 'POST' });
+        const srcLabel = data.source === 'github' ? 'GitHub' : '本地同步目录';
+        toast(`同步完成（${srcLabel}）：新增 ${data.created} 篇，更新 ${data.updated} 篇，跳过 ${data.skipped} 篇`);
+        await loadMeta();
+        await loadArticles();
+      } catch (err) {
+        toast(err.message, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔄 同步文章';
+      }
     });
 
     syncAuthUI();
