@@ -4,5 +4,6 @@ from app.models.category import Category
 from app.models.tag import Tag
 from app.models.comment import Comment
 from app.models.chat_usage import ChatUsage
+from app.models.article_sync import ArticleSyncRecord
 
-__all__ = ['User', 'Article', 'Category', 'Tag', 'Comment', 'ChatUsage', 'article_tags']
+__all__ = ['User', 'Article', 'Category', 'Tag', 'Comment', 'ChatUsage', 'ArticleSyncRecord', 'article_tags']

@@ -63,6 +63,7 @@ def create_app(config_class=Config):
     from app.routes.upload import upload_bp
     from app.routes.chat import chat_bp
     from app.routes.logs import logs_bp
+    from app.routes.sync import sync_bp
 
     app.register_blueprint(auth_bp, url_prefix='/api/auth')
     app.register_blueprint(articles_bp, url_prefix='/api')
@@ -72,6 +73,7 @@ def create_app(config_class=Config):
     app.register_blueprint(upload_bp)
     app.register_blueprint(chat_bp, url_prefix='/api')
     app.register_blueprint(logs_bp, url_prefix='/api')
+    app.register_blueprint(sync_bp, url_prefix='/api')
 
     from app import models  # noqa: F401
     with app.app_context():
