@@ -1,11 +1,95 @@
-from flask import Blueprint, request, jsonify, g
+import os
+import re
+from flask import Blueprint, current_app, request, jsonify, g
 from app import db
 from app.models.article import Article
+from app.models.article_sync import ArticleSyncRecord
 from app.models.category import Category
 from app.models.tag import Tag
 from app.utils.auth import jwt_required, get_current_user
 
 articles_bp = Blueprint('articles', __name__)
+
+_CN_NUM = {'一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10}
+
+
+def _module_from_source_path(source_path: str, base_dir: str = 'docs/blog'):
+    if not source_path:
+        return None
+    norm_path = source_path.replace('\\', '/').strip('/')
+    norm_base = (base_dir or 'docs/blog').replace('\\', '/').strip('/')
+    rel = norm_path[len(norm_base) + 1:] if norm_base and norm_path.startswith(norm_base + '/') else norm_path
+    parts = [p for p in rel.split('/') if p]
+    return parts[0] if len(parts) >= 2 else None
+
+
+def _article_sort_key(article, source_path: str):
+    if source_path:
+        fname = os.path.basename(source_path)
+        m = re.match(r'^(\d+)', fname)
+        if m:
+            return (0, int(m.group(1)), fname, article.id)
+    title = article.title or ''
+    m_num = re.match(r'^(\d+)', title)
+    if m_num:
+        return (1, int(m_num.group(1)), title, article.id)
+    m_cn = re.search(r'[（(]([一二三四五六七八九十])[）)]', title)
+    if m_cn and m_cn.group(1) in _CN_NUM:
+        return (1, _CN_NUM[m_cn.group(1)], title, article.id)
+    return (2, 9999, article.created_at.isoformat() if article.created_at else '', article.id)
+
+
+@articles_bp.route('/articles/modules', methods=['GET'])
+def get_article_modules():
+    """
+    按文件夹模块分组并返回模块内按序号排列的文章列表
+    ---
+    tags:
+      - 文章
+    responses:
+      200:
+        description: 模块列表及各模块内的有序文章
+    """
+    base_dir = current_app.config.get('GITHUB_SYNC_PATH', 'docs/blog')
+    records = ArticleSyncRecord.query.all()
+    path_by_article_id = {r.article_id: r.source_path for r in records}
+
+    articles = Article.query.all()
+    grouped = {}
+
+    for art in articles:
+        sp = path_by_article_id.get(art.id, '')
+        mod_name = _module_from_source_path(sp, base_dir) or (art.category.name if art.category else '其他文章')
+        grouped.setdefault(mod_name, []).append((art, sp))
+
+    modules = []
+    for mod_name, items in grouped.items():
+        items.sort(key=lambda pair: _article_sort_key(pair[0], pair[1]))
+        ordered_articles = []
+        latest_updated = ''
+        for idx, (art, sp) in enumerate(items, 1):
+            d = art.to_dict()
+            d['source_path'] = sp
+            d['seq'] = idx
+            ordered_articles.append(d)
+            if d['updated_at'] > latest_updated:
+                latest_updated = d['updated_at']
+
+        modules.append({
+            'name': mod_name,
+            'count': len(ordered_articles),
+            'updated_at': latest_updated,
+            'articles': ordered_articles,
+        })
+
+    # 篇数多的主模块排前面，其他文章放最后
+    modules.sort(key=lambda m: (1 if m['name'] == '其他文章' else 0, -m['count'], m['name']))
+
+    return jsonify({
+        'total_modules': len(modules),
+        'total_articles': len(articles),
+        'modules': modules,
+    }), 200
 
 @articles_bp.route('/articles', methods=['GET'])
 def get_articles():

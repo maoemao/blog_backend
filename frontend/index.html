@@ -303,6 +303,73 @@
       color: var(--muted); font-size: 11px; white-space: pre-wrap; word-break: break-all;
       background: var(--code-bg); padding: 6px 8px; border-radius: 6px; margin-top: 4px;
     }
+
+    /* 模块专栏视图（一个文件夹 = 一个模块，内部按序号排列） */
+    .view-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      flex-wrap: wrap; margin-bottom: 16px;
+    }
+    .view-tabs { display: inline-flex; gap: 6px; }
+    .module-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px;
+    }
+    .module-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+      padding: 20px 22px; cursor: pointer; transition: all 0.18s;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .module-card:hover {
+      border-color: var(--accent); transform: translateY(-2px);
+      box-shadow: 0 8px 24px rgba(37, 99, 235, 0.08);
+    }
+    .module-card-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    }
+    .module-title {
+      font-size: 18px; font-weight: 700; display: flex; align-items: center; gap: 8px;
+    }
+    .module-count {
+      font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+      background: var(--accent-soft); color: var(--accent);
+    }
+    .module-preview {
+      list-style: none; margin: 0; padding: 0;
+      display: flex; flex-direction: column; gap: 6px; font-size: 13.5px; color: var(--muted);
+    }
+    .module-preview li {
+      display: flex; align-items: baseline; gap: 8px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .module-preview-seq {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11.5px; font-weight: 700; color: var(--accent); flex-shrink: 0;
+    }
+    .module-card-foot {
+      margin-top: auto; padding-top: 10px; border-top: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between;
+      font-size: 12.5px; color: var(--muted);
+    }
+    .series-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 18px 20px; margin-bottom: 12px; transition: border-color 0.15s;
+      display: flex; gap: 16px; align-items: flex-start;
+    }
+    .series-card:hover { border-color: var(--accent); }
+    .series-num {
+      width: 38px; height: 38px; border-radius: 10px; flex-shrink: 0;
+      background: var(--accent-soft); color: var(--accent);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-weight: 700; font-size: 15px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .series-body { flex: 1; min-width: 0; }
+    .series-nav {
+      display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border);
+    }
+    @media (max-width: 720px) {
+      .module-grid { grid-template-columns: 1fr; }
+    }
   </style>
 </head>
 <body>
@@ -519,6 +586,9 @@
       filterCategory: null,
       filterTag: null,
       page: 1,
+      viewMode: 'modules', // 'modules' | 'list'
+      modules: [],
+      activeModule: null,
       selectedTagIds: new Set()
     };
 
@@ -799,8 +869,22 @@
         `).join('');
     }
 
-    function setCategory(id) { state.filterCategory = id; state.page = 1; renderSidebar(); loadArticles(); }
-    function setTag(id) { state.filterTag = id; state.page = 1; renderSidebar(); loadArticles(); }
+    function setCategory(id) {
+      state.filterCategory = id;
+      state.page = 1;
+      state.activeModule = null;
+      state.viewMode = (id === null && state.filterTag === null) ? 'modules' : 'list';
+      renderSidebar();
+      loadArticles();
+    }
+    function setTag(id) {
+      state.filterTag = id;
+      state.page = 1;
+      state.activeModule = null;
+      state.viewMode = (id === null && state.filterCategory === null) ? 'modules' : 'list';
+      renderSidebar();
+      loadArticles();
+    }
 
     async function deleteMeta(type, id) {
       if (!confirm('确认删除？')) return;
@@ -838,7 +922,145 @@
       }
     });
 
+    function getModuleIcon(name = '') {
+      if (/AI|聊天|Agent|LLM/i.test(name)) return '🤖';
+      if (/日志|监控|观测/i.test(name)) return '📋';
+      if (/博客|搭建|架构|全栈/i.test(name)) return '🧱';
+      return '📁';
+    }
+
+    function padSeq(n) {
+      return String(n).padStart(2, '0');
+    }
+
+    function renderViewBar(extraRight = '') {
+      return `
+        <div class="view-bar">
+          <div class="view-tabs">
+            <button class="btn sm ${state.viewMode === 'modules' ? 'primary' : ''}" onclick="switchViewMode('modules')">📦 按模块浏览</button>
+            <button class="btn sm ${state.viewMode === 'list' ? 'primary' : ''}" onclick="switchViewMode('list')">📄 全部时间线</button>
+          </div>
+          <div style="font-size:13px;color:var(--muted);">${extraRight}</div>
+        </div>
+      `;
+    }
+
+    function switchViewMode(mode) {
+      state.viewMode = mode;
+      if (mode === 'modules') {
+        state.filterCategory = null;
+        state.filterTag = null;
+        state.activeModule = null;
+        renderSidebar();
+      }
+      loadArticles();
+    }
+
+    function openModule(modName) {
+      state.viewMode = 'modules';
+      state.activeModule = modName;
+      renderModuleDetail();
+    }
+
+    function backToModules() {
+      state.activeModule = null;
+      renderModulesGrid();
+    }
+
+    function renderModulesGrid() {
+      if (!state.modules.length) {
+        $('mainView').innerHTML = renderViewBar() + `<div class="panel empty">暂无文章模块${state.user ? '，点右上角「🔄 同步文章」或「+ 写文章」开始吧！' : '。'}</div>`;
+        return;
+      }
+      const totalArts = state.modules.reduce((acc, m) => acc + m.count, 0);
+      const cards = state.modules.map((m, idx) => {
+        const preview = m.articles.slice(0, 4).map(a => `
+          <li>
+            <span class="module-preview-seq">${padSeq(a.seq)}</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;">${esc(a.title)}</span>
+          </li>
+        `).join('');
+        const more = m.articles.length > 4 ? `<li style="color:var(--accent);">… 还有 ${m.articles.length - 4} 篇</li>` : '';
+        return `
+          <div class="module-card" onclick="openModule(state.modules[${idx}].name)">
+            <div class="module-card-head">
+              <div class="module-title"><span>${getModuleIcon(m.name)}</span><span>${esc(m.name)}</span></div>
+              <span class="module-count">共 ${m.count} 篇</span>
+            </div>
+            <ul class="module-preview">${preview}${more}</ul>
+            <div class="module-card-foot">
+              <span>最近更新：${fmtDate(m.updated_at)}</span>
+              <span style="color:var(--accent);font-weight:600;">进入专栏 →</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      $('mainView').innerHTML = renderViewBar(`共 ${state.modules.length} 个模块 · ${totalArts} 篇文章`) + `<div class="module-grid">${cards}</div>`;
+    }
+
+    function renderModuleDetail() {
+      const mod = state.modules.find(m => m.name === state.activeModule);
+      if (!mod) {
+        state.activeModule = null;
+        renderModulesGrid();
+        return;
+      }
+      const header = `
+        <div class="panel" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+            <button class="btn sm" onclick="backToModules()">← 返回所有模块</button>
+            <h2 style="margin:0;font-size:20px;">${getModuleIcon(mod.name)} ${esc(mod.name)}</h2>
+            <span class="module-count">共 ${mod.count} 篇（按序列排列）</span>
+          </div>
+        </div>
+      `;
+      const list = mod.articles.map(a => {
+        const isOwner = state.user && a.author && state.user.id === a.author.id;
+        const plain = stripMarkdown(a.content);
+        const excerpt = plain.length > 130 ? plain.slice(0, 130) + '...' : plain;
+        return `
+          <div class="series-card">
+            <div class="series-num">${padSeq(a.seq)}</div>
+            <div class="series-body">
+              <h3 class="article-title" style="font-size:17.5px;" onclick="openArticle(${a.id})">${esc(a.title)}</h3>
+              <div class="meta">
+                <span>✍️ ${esc(a.author?.username || '匿名')}</span>
+                <span>🕒 ${fmtDate(a.updated_at)}</span>
+                <span>💬 ${a.comment_count || 0} 条评论</span>
+              </div>
+              <p class="excerpt">${esc(excerpt)}</p>
+              <div class="card-footer">
+                <div class="chip-list">
+                  ${(a.tags || []).map(t => `<span class="chip" onclick="setTag(${t.id})">#${esc(t.name)}</span>`).join('')}
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button class="btn sm primary" onclick="openArticle(${a.id})">开始阅读</button>
+                  ${isOwner ? `<button class="btn sm" onclick="openEditor(${a.id})">编辑</button>` : ''}
+                  ${isOwner ? `<button class="btn sm danger" onclick="deleteArticle(${a.id})">删除</button>` : ''}
+                </div>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      $('mainView').innerHTML = renderViewBar() + header + list;
+    }
+
     async function loadArticles() {
+      if (state.viewMode === 'modules' && !state.filterCategory && !state.filterTag) {
+        try {
+          const data = await apiFetch('/articles/modules');
+          state.modules = data.modules || [];
+          if (state.activeModule) renderModuleDetail();
+          else renderModulesGrid();
+        } catch (err) {
+          $('mainView').innerHTML = `<div class="panel empty">加载模块失败：${esc(err.message)}</div>`;
+        }
+        return;
+      }
+
       const params = new URLSearchParams({ page: state.page, per_page: 10 });
       if (state.filterCategory) params.set('category', state.filterCategory);
       if (state.filterTag) params.set('tag', state.filterTag);
@@ -846,7 +1068,7 @@
       try {
         const data = await apiFetch(`/articles?${params}`);
         if (!data.articles.length) {
-          $('mainView').innerHTML = `<div class="panel empty">暂无文章${state.user ? '，点右上角「+ 写文章」发布第一篇吧！' : '。'}</div>`;
+          $('mainView').innerHTML = renderViewBar() + `<div class="panel empty">暂无文章${state.user ? '，点右上角「+ 写文章」发布第一篇吧！' : '。'}</div>`;
           return;
         }
         const cards = data.articles.map(a => {
@@ -885,7 +1107,7 @@
           </div>
         ` : '';
 
-        $('mainView').innerHTML = cards + pager;
+        $('mainView').innerHTML = renderViewBar(`共 ${data.total} 篇`) + cards + pager;
       } catch (err) {
         $('mainView').innerHTML = `<div class="panel empty">加载失败：${esc(err.message)}</div>`;
       }
@@ -898,10 +1120,31 @@
         const a = await apiFetch(`/articles/${id}`);
         const isOwner = state.user && a.author && state.user.id === a.author.id;
         const loggedIn = Boolean(state.token && state.user);
+
+        let backLabel = '← 返回列表';
+        let prevNextHtml = '';
+        if (state.viewMode === 'modules' && state.activeModule) {
+          const mod = state.modules.find(m => m.name === state.activeModule);
+          if (mod) {
+            backLabel = `← 返回「${esc(mod.name)}」`;
+            const idx = mod.articles.findIndex(item => item.id === a.id);
+            if (idx !== -1) {
+              const prev = mod.articles[idx - 1];
+              const next = mod.articles[idx + 1];
+              prevNextHtml = `
+                <div class="series-nav">
+                  <div>${prev ? `<button class="btn sm" onclick="openArticle(${prev.id})">← 上一篇：${esc(prev.title)}</button>` : ''}</div>
+                  <div>${next ? `<button class="btn sm primary" onclick="openArticle(${next.id})">下一篇：${esc(next.title)} →</button>` : ''}</div>
+                </div>
+              `;
+            }
+          }
+        }
+
         $('mainView').innerHTML = `
           <div class="panel">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
-              <button class="btn sm" onclick="loadArticles()">← 返回列表</button>
+              <button class="btn sm" onclick="loadArticles()">${backLabel}</button>
               <div style="display:flex;gap:8px;">
                 ${isOwner ? `<button class="btn sm" onclick="openEditor(${a.id})">编辑文章</button>` : ''}
                 ${isOwner ? `<button class="btn sm danger" onclick="deleteArticle(${a.id})">删除文章</button>` : ''}
@@ -918,6 +1161,7 @@
             </div>
             <hr style="border:none;border-top:1px solid var(--border);margin-bottom:16px;" />
             <div class="markdown-body">${renderMarkdown(a.content)}</div>
+            ${prevNextHtml}
           </div>
 
           <div class="panel">
@@ -1158,7 +1402,7 @@
     });
     applyTheme(localStorage.getItem('blog_theme') === 'dark');
 
-    $('homeBtn').addEventListener('click', () => { state.filterCategory = null; state.filterTag = null; state.page = 1; renderSidebar(); loadArticles(); });
+    $('homeBtn').addEventListener('click', () => { state.filterCategory = null; state.filterTag = null; state.activeModule = null; state.viewMode = 'modules'; state.page = 1; renderSidebar(); loadArticles(); });
     $('authBtn').addEventListener('click', () => openModal('authModal'));
     $('logoutBtn').addEventListener('click', () => logout(true));
     $('newArticleBtn').addEventListener('click', () => openEditor());
