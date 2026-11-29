@@ -758,6 +758,15 @@
       return out.join('\n');
     }
 
+    function stripLeadingTitle(md = '', title = '') {
+      const text = String(md || '').replace(/\r\n/g, '\n').replace(/^\s+/, '');
+      const m = text.match(/^#\s+(.+?)(?:\n+|$)/);
+      if (m && m[1].trim() === String(title || '').trim()) {
+        return text.slice(m[0].length);
+      }
+      return md;
+    }
+
     function stripMarkdown(md = '') {
       return md
         .replace(/```[\s\S]*?```/g, ' [代码] ')
@@ -1159,7 +1168,7 @@
               ${(a.tags || []).map(t => `<span class="chip">#${esc(t.name)}</span>`).join('')}
             </div>
             <hr style="border:none;border-top:1px solid var(--border);margin-bottom:16px;" />
-            <div class="markdown-body">${renderMarkdown(a.content)}</div>
+            <div class="markdown-body">${renderMarkdown(stripLeadingTitle(a.content, a.title))}</div>
             ${prevNextHtml}
           </div>
 
