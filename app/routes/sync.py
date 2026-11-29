@@ -99,6 +99,11 @@ def _parse_markdown_doc(source_path: str, raw_text: str, base_dir: str = 'docs/b
             basename = os.path.basename(source_path)
             title = re.sub(r'\.(md|markdown)$', '', basename, flags=re.IGNORECASE)
 
+    # 剥离正文开头与 title 重复的一级标题（# Title），避免详情页出现双标题
+    first_line_match = re.match(r'^#\s+(.+?)\s*(?:\n+|$)', body)
+    if first_line_match and first_line_match.group(1).strip() == title:
+        body = body[first_line_match.end():].lstrip('\n')
+
     # 如果同步源指定了固定模块名（例如 Agent 学习手册 / AI 知识库），优先归入该模块
     if fixed_module:
         category_name = fixed_module
