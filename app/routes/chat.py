@@ -1,10 +1,11 @@
+import http.client
 import json
 import os
 import re
+import socket
+import ssl
 import time
 import uuid
-import urllib.error
-import urllib.request
 from datetime import datetime, timedelta, timezone
 
 from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
@@ -18,7 +19,30 @@ from app.utils.auth import get_current_user, jwt_required
 chat_bp = Blueprint('chat', __name__)
 
 CN_TZ = timezone(timedelta(hours=8))
-GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models'
+GEMINI_API_HOST = 'generativelanguage.googleapis.com'
+
+
+class _IPv4HTTPSConnection(http.client.HTTPSConnection):
+    """强制使用 IPv4 连接 Google API，避免部分 VPS 上 IPv6 路由不通导致 60 秒卡死超时"""
+
+    def connect(self):
+        last_err = None
+        for res in socket.getaddrinfo(self.host, self.port, socket.AF_INET, socket.SOCK_STREAM):
+            af, socktype, proto, _, sa = res
+            sock = None
+            try:
+                sock = socket.socket(af, socktype, proto)
+                sock.settimeout(self.timeout)
+                sock.connect(sa)
+                self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+                return
+            except OSError as err:
+                last_err = err
+                if sock is not None:
+                    sock.close()
+        if last_err is not None:
+            raise last_err
+        raise OSError(f'无法解析 {self.host} 的 IPv4 地址')
 
 
 def _today_str():
@@ -130,48 +154,60 @@ def _build_gemini_payload(messages, blog_articles):
 
 def stream_gemini_sse(api_key: str, model: str, payload: dict):
     """
-    通过标准库 urllib 调用 Gemini 官方 REST SSE 接口（零额外第三方依赖），
+    通过强制 IPv4 的标准库 HTTPSConnection 调用 Gemini 官方 REST SSE 接口（零额外依赖），
     逐块 yield 生成的文本增量 delta。
     """
-    url = f'{GEMINI_API_BASE}/{model}:streamGenerateContent?alt=sse'
+    path = f'/v1beta/models/{model}:streamGenerateContent?alt=sse'
     body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={
-            'Content-Type': 'application/json; charset=utf-8',
-            'x-goog-api-key': api_key,
-        },
-        method='POST',
+    headers = {
+        'Content-Type': 'application/json; charset=utf-8',
+        'x-goog-api-key': api_key,
+    }
+
+    conn = _IPv4HTTPSConnection(
+        GEMINI_API_HOST,
+        443,
+        timeout=45,
+        context=ssl.create_default_context(),
     )
-
     try:
-        with urllib.request.urlopen(req, timeout=90) as resp:
-            for raw_line in resp:
-                line = raw_line.decode('utf-8', errors='replace').strip()
-                if not line.startswith('data:'):
-                    continue
-                data_str = line[5:].strip()
-                if not data_str or data_str == '[DONE]':
-                    continue
-                try:
-                    chunk = json.loads(data_str)
-                except json.JSONDecodeError:
-                    continue
+        conn.request('POST', path, body=body, headers=headers)
+        resp = conn.getresponse()
+        if resp.status != 200:
+            detail = resp.read().decode('utf-8', errors='replace')[:300]
+            if resp.status == 503:
+                raise RuntimeError(f'Gemini 模型 ({model}) 当前高峰拥挤 (HTTP 503)，请稍后重试或更换模型：{detail}')
+            raise RuntimeError(f'Gemini API 请求失败 (HTTP {resp.status}): {detail}')
 
-                candidates = chunk.get('candidates') or []
-                if not candidates:
+        while True:
+            raw_line = resp.readline()
+            if not raw_line:
+                break
+            line = raw_line.decode('utf-8', errors='replace').strip()
+            if not line.startswith('data:'):
+                continue
+            data_str = line[5:].strip()
+            if not data_str or data_str == '[DONE]':
+                continue
+            try:
+                chunk = json.loads(data_str)
+            except json.JSONDecodeError:
+                continue
+
+            candidates = chunk.get('candidates') or []
+            if not candidates:
+                continue
+            parts = (candidates[0].get('content') or {}).get('parts') or []
+            for part in parts:
+                if part.get('thought'):
                     continue
-                parts = (candidates[0].get('content') or {}).get('parts') or []
-                for part in parts:
-                    text = part.get('text')
-                    if text:
-                        yield text
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode('utf-8', errors='replace')[:300]
-        raise RuntimeError(f'Gemini API 请求失败 (HTTP {e.code}): {detail}') from e
-    except urllib.error.URLError as e:
-        raise RuntimeError(f'无法连接 Gemini API: {e.reason}') from e
+                text = part.get('text')
+                if text:
+                    yield text
+    except OSError as e:
+        raise RuntimeError(f'无法连接 Gemini API: {e}') from e
+    finally:
+        conn.close()
 
 
 @chat_bp.route('/chat/quota', methods=['GET'])
