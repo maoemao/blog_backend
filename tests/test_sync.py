@@ -86,3 +86,39 @@ def test_sync_fallback_to_local_docs(client, auth_headers, app, tmp_path, monkey
     assert art is not None
     assert art.category is not None
     assert art.category.name == 'AI聊天模块'
+
+
+def test_articles_modules_grouping_and_ordering(client, auth_headers, monkeypatch):
+    # 故意乱序输入，验证 /api/articles/modules 能按文件夹分组并按 01 -> 02 -> 03 排序
+    docs = [
+        ('docs/blog/博客搭建/03-部署.md', '# 第三篇 部署'),
+        ('docs/blog/AI聊天模块/02-技术.md', '# 第二篇 技术'),
+        ('docs/blog/博客搭建/01-思路.md', '# 第一篇 思路'),
+        ('docs/blog/AI聊天模块/01-运维.md', '# 第一篇 运维'),
+        ('docs/blog/博客搭建/02-架构.md', '# 第二篇 架构'),
+    ]
+    monkeypatch.setattr(
+        sync_routes,
+        'fetch_markdown_from_github',
+        lambda repo, dir_path, branch, token='': list(docs),
+    )
+    r_sync = client.post('/api/articles/sync-github', headers=auth_headers)
+    assert r_sync.status_code == 200
+
+    resp = client.get('/api/articles/modules')
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert data['total_modules'] == 2
+    assert data['total_articles'] == 5
+
+    mods = {m['name']: m for m in data['modules']}
+    assert [a['title'] for a in mods['博客搭建']['articles']] == [
+        '第一篇 思路',
+        '第二篇 架构',
+        '第三篇 部署',
+    ]
+    assert [a['seq'] for a in mods['博客搭建']['articles']] == [1, 2, 3]
+    assert [a['title'] for a in mods['AI聊天模块']['articles']] == [
+        '第一篇 运维',
+        '第二篇 技术',
+    ]
