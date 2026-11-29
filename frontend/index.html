@@ -571,6 +571,7 @@
       <div class="logs-list" id="logsList">
         <div class="empty" style="padding:32px 12px;">点击刷新加载后台日志</div>
       </div>
+      <div class="pager" id="logsPager" style="padding:10px 16px;margin:0;border-top:1px solid var(--border);background:var(--card);"></div>
     </div>
   </div>
 
@@ -1017,8 +1018,7 @@
       `;
       const list = mod.articles.map(a => {
         const isOwner = state.user && a.author && state.user.id === a.author.id;
-        const plain = stripMarkdown(a.content);
-        const excerpt = plain.length > 130 ? plain.slice(0, 130) + '...' : plain;
+        const excerpt = a.description || stripMarkdown(a.content || '').slice(0, 130);
         return `
           <div class="series-card">
             <div class="series-num">${padSeq(a.seq)}</div>
@@ -1073,8 +1073,7 @@
         }
         const cards = data.articles.map(a => {
           const isOwner = state.user && a.author && state.user.id === a.author.id;
-          const plain = stripMarkdown(a.content);
-          const excerpt = plain.length > 150 ? plain.slice(0, 150) + '...' : plain;
+          const excerpt = a.description || stripMarkdown(a.content || '').slice(0, 150);
           return `
             <div class="article-card">
               <h2 class="article-title" onclick="openArticle(${a.id})">${esc(a.title)}</h2>
@@ -1616,14 +1615,18 @@
       }
     });
 
-    // ===== 后台日志查看抽屉（仅登录后可见） =====
+    // ===== 后台日志查看抽屉（仅登录后可见，每页 20 条分页） =====
     const logsState = {
       filter: 'all', // all | api | sse | error
+      page: 1,
+      perPage: 20,
+      pages: 0,
       timer: null,
     };
 
     function openLogsDrawer() {
       if (!state.token) { toast('请先登录管理员账号', 'err'); return; }
+      logsState.page = 1;
       $('logsDrawerMask').classList.add('open');
       fetchLogs();
     }
@@ -1636,13 +1639,22 @@
       if (cb) cb.checked = false;
     }
 
+    function goLogsPage(p) {
+      if (p < 1 || (logsState.pages && p > logsState.pages)) return;
+      logsState.page = p;
+      fetchLogs();
+    }
+
     async function fetchLogs() {
       if (!state.token) return;
-      const params = new URLSearchParams({ limit: '120' });
+      const params = new URLSearchParams({
+        page: String(logsState.page),
+        per_page: String(logsState.perPage),
+      });
       if (logsState.filter === 'api' || logsState.filter === 'sse') {
         params.set('category', logsState.filter);
       } else if (logsState.filter === 'error') {
-        params.set('level', 'ERROR');
+        params.set('level', 'WARNING,ERROR');
       }
       const q = $('logsSearchInput').value.trim();
       if (q) params.set('q', q);
@@ -1650,9 +1662,16 @@
       try {
         const data = await apiFetch(`/logs?${params}`);
         const items = data.items || [];
-        $('logsCountBadge').textContent = `${items.length} 条`;
+        const total = data.total || 0;
+        const page = data.page || 1;
+        const pages = data.pages || 0;
+        logsState.page = page;
+        logsState.pages = pages;
+
+        $('logsCountBadge').textContent = `共 ${total} 条`;
         if (!items.length) {
           $('logsList').innerHTML = '<div class="empty" style="padding:32px 12px;">暂无匹配的日志记录</div>';
+          $('logsPager').innerHTML = '';
           return;
         }
         $('logsList').innerHTML = items.map(item => {
@@ -1674,8 +1693,16 @@
             </div>
           `;
         }).join('');
+        $('logsList').scrollTop = 0;
+
+        $('logsPager').innerHTML = `
+          <button class="btn sm" ${page <= 1 ? 'disabled' : ''} onclick="goLogsPage(${page - 1})">上一页</button>
+          <span style="font-size:12.5px;color:var(--muted);">第 ${page} / ${pages || 1} 页（每页 ${logsState.perPage} 条 · 共 ${total} 条）</span>
+          <button class="btn sm" ${page >= pages ? 'disabled' : ''} onclick="goLogsPage(${page + 1})">下一页</button>
+        `;
       } catch (err) {
         $('logsList').innerHTML = `<div class="empty" style="padding:32px 12px;">加载失败：${esc(err.message)}</div>`;
+        $('logsPager').innerHTML = '';
       }
     }
 
@@ -1683,10 +1710,11 @@
     $('logsCloseBtn').addEventListener('click', closeLogsDrawer);
     $('logsDrawerMask').addEventListener('click', e => { if (e.target === $('logsDrawerMask')) closeLogsDrawer(); });
     $('logsRefreshBtn').addEventListener('click', fetchLogs);
-    $('logsSearchInput').addEventListener('keydown', e => { if (e.key === 'Enter') fetchLogs(); });
+    $('logsSearchInput').addEventListener('keydown', e => { if (e.key === 'Enter') { logsState.page = 1; fetchLogs(); } });
     $('logsAutoRefresh').addEventListener('change', e => {
       if (logsState.timer) { clearInterval(logsState.timer); logsState.timer = null; }
       if (e.target.checked) {
+        logsState.page = 1;
         fetchLogs();
         logsState.timer = setInterval(fetchLogs, 5000);
       }
@@ -1694,6 +1722,7 @@
     document.querySelectorAll('[data-log-filter]').forEach(btn => {
       btn.addEventListener('click', () => {
         logsState.filter = btn.getAttribute('data-log-filter');
+        logsState.page = 1;
         document.querySelectorAll('[data-log-filter]').forEach(b => b.classList.toggle('primary', b === btn));
         fetchLogs();
       });

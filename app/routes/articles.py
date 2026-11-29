@@ -68,7 +68,7 @@ def get_article_modules():
         ordered_articles = []
         latest_updated = ''
         for idx, (art, sp) in enumerate(items, 1):
-            d = art.to_dict()
+            d = art.to_dict(include_content=False)
             d['source_path'] = sp
             d['seq'] = idx
             ordered_articles.append(d)
@@ -153,7 +153,7 @@ def get_articles():
     pagination = query.paginate(page=page, per_page=per_page, error_out=False)
 
     return jsonify({
-        'articles': [article.to_dict() for article in pagination.items],
+        'articles': [article.to_dict(include_content=False) for article in pagination.items],
         'total': pagination.total,
         'page': page,
         'per_page': per_page,

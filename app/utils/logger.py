@@ -106,25 +106,29 @@ def read_recent_logs(
     category: str = 'all',
     level: str = 'all',
     query: str = '',
-    limit: int = 100,
+    page: int = 1,
+    per_page: int = 20,
 ):
-    """倒序读取最近的 JSONL 日志记录（最新在前），支持按类型/级别/关键词过滤"""
+    """倒序分页读取最近的 JSONL 日志记录（最新在前），默认每页 20 条"""
     path = get_log_file_path()
-    if not os.path.exists(path):
-        return []
+    page = max(1, int(page or 1))
+    per_page = max(1, min(int(per_page or 20), 100))
 
-    limit = max(1, min(int(limit or 100), 300))
+    if not os.path.exists(path):
+        return {'items': [], 'total': 0, 'page': page, 'per_page': per_page, 'pages': 0}
+
     cat_filter = (category or 'all').lower()
-    lvl_filter = (level or 'all').upper()
+    lvl_raw = (level or 'all').upper()
+    lvl_set = {x.strip() for x in lvl_raw.split(',') if x.strip()} if lvl_raw != 'ALL' else None
     q = (query or '').strip().lower()
 
     try:
         with open(path, 'r', encoding='utf-8', errors='replace') as f:
             lines = f.readlines()
     except OSError:
-        return []
+        return {'items': [], 'total': 0, 'page': page, 'per_page': per_page, 'pages': 0}
 
-    results = []
+    matched = []
     for raw in reversed(lines):
         raw = raw.strip()
         if not raw:
@@ -136,15 +140,24 @@ def read_recent_logs(
 
         if cat_filter != 'all' and item.get('category') != cat_filter:
             continue
-        if lvl_filter != 'ALL' and item.get('level') != lvl_filter:
+        if lvl_set is not None and item.get('level') not in lvl_set:
             continue
         if q:
             haystack = json.dumps(item, ensure_ascii=False).lower()
             if q not in haystack:
                 continue
 
-        results.append(item)
-        if len(results) >= limit:
-            break
+        matched.append(item)
 
-    return results
+    total = len(matched)
+    pages = (total + per_page - 1) // per_page if total else 0
+    start = (page - 1) * per_page
+    end = start + per_page
+
+    return {
+        'items': matched[start:end],
+        'total': total,
+        'page': page,
+        'per_page': per_page,
+        'pages': pages,
+    }

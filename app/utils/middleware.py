@@ -12,7 +12,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger('blog_api')
 
-SENSITIVE_KEYS = {'access_token', 'refresh_token', 'token', 'password', 'api_key', 'secret'}
+SENSITIVE_KEYS = {'access_token', 'refresh_token', 'token', 'password', 'api_key', 'secret', 'email'}
 MAX_RESPONSE_LOG_CHARS = 2000
 
 
