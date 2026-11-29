@@ -10,7 +10,7 @@ logs_bp = Blueprint('logs', __name__)
 @jwt_required
 def list_logs():
     """
-    查询后台 API 与 SSE 结构化日志（需 JWT 鉴权）
+    分页查询后台 API 与 SSE 结构化日志（需 JWT 鉴权，默认每页 20 条）
     ---
     tags:
       - 系统日志
@@ -31,14 +31,19 @@ def list_logs():
         in: query
         type: string
         description: 关键词搜索
-      - name: limit
+      - name: page
         in: query
         type: integer
-        default: 100
-        description: 返回条数（最大 300）
+        default: 1
+        description: 页码
+      - name: per_page
+        in: query
+        type: integer
+        default: 20
+        description: 每页条数（默认 20，最大 100）
     responses:
       200:
-        description: 返回最近的日志列表（最新在前）
+        description: 返回分页后的日志列表（最新在前）
       401:
         description: 未登录或 Token 无效
     """
@@ -46,12 +51,19 @@ def list_logs():
     level = request.args.get('level', 'all')
     query = request.args.get('q', '')
     try:
-        limit = int(request.args.get('limit', 100))
+        page = int(request.args.get('page', 1))
     except (TypeError, ValueError):
-        limit = 100
+        page = 1
+    try:
+        per_page = int(request.args.get('per_page', request.args.get('limit', 20)))
+    except (TypeError, ValueError):
+        per_page = 20
 
-    items = read_recent_logs(category=category, level=level, query=query, limit=limit)
-    return jsonify({
-        'total': len(items),
-        'items': items,
-    }), 200
+    result = read_recent_logs(
+        category=category,
+        level=level,
+        query=query,
+        page=page,
+        per_page=per_page,
+    )
+    return jsonify(result), 200
