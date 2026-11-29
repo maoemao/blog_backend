@@ -3,5 +3,6 @@ from app.models.article import Article, article_tags
 from app.models.category import Category
 from app.models.tag import Tag
 from app.models.comment import Comment
+from app.models.chat_usage import ChatUsage
 
-__all__ = ['User', 'Article', 'Category', 'Tag', 'Comment', 'article_tags']
+__all__ = ['User', 'Article', 'Category', 'Tag', 'Comment', 'ChatUsage', 'article_tags']

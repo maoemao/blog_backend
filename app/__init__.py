@@ -58,6 +58,7 @@ def create_app(config_class=Config):
     from app.routes.tags import tags_bp
     from app.routes.comments import comments_bp
     from app.routes.upload import upload_bp
+    from app.routes.chat import chat_bp
 
     app.register_blueprint(auth_bp, url_prefix='/api/auth')
     app.register_blueprint(articles_bp, url_prefix='/api')
@@ -65,7 +66,9 @@ def create_app(config_class=Config):
     app.register_blueprint(tags_bp, url_prefix='/api')
     app.register_blueprint(comments_bp, url_prefix='/api')
     app.register_blueprint(upload_bp)
+    app.register_blueprint(chat_bp, url_prefix='/api')
 
+    from app import models  # noqa: F401
     with app.app_context():
         db.create_all()
 
