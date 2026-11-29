@@ -1,4 +1,3 @@
-import base64
 import hashlib
 import http.client
 import json
@@ -24,7 +23,7 @@ sync_bp = Blueprint('sync', __name__)
 
 
 class _IPv4HTTPSConnection(http.client.HTTPSConnection):
-    """强制使用 IPv4 连接 GitHub API，避免部分 VPS IPv6 超时"""
+    """强制使用 IPv4 连接 GitHub，避免部分 VPS IPv6 路由超时"""
 
     def connect(self):
         last_err = None
@@ -54,7 +53,7 @@ def _slugify(name: str) -> str:
 
 
 def _infer_category_from_path(source_path: str, base_dir: str = 'docs/blog'):
-    """当文档未在 Frontmatter 中指定 category 时，自动取 base_dir 下的一级子文件夹名作为分类"""
+    """当文档未指定固定模块或 Frontmatter category 时，取 base_dir 下的一级子文件夹名作为分类"""
     norm_path = (source_path or '').replace('\\', '/').strip('/')
     norm_base = (base_dir or '').replace('\\', '/').strip('/')
     if norm_base and norm_path.startswith(norm_base + '/'):
@@ -67,8 +66,8 @@ def _infer_category_from_path(source_path: str, base_dir: str = 'docs/blog'):
     return None
 
 
-def _parse_markdown_doc(source_path: str, raw_text: str, base_dir: str = 'docs/blog'):
-    """解析 Markdown 文档的可选 YAML Frontmatter、标题、分类（支持子目录自动映射）、标签与正文"""
+def _parse_markdown_doc(source_path: str, raw_text: str, base_dir: str = 'docs/blog', fixed_module: str | None = None):
+    """解析 Markdown 文档的可选 YAML Frontmatter、标题、分类/模块、标签与正文"""
     text = (raw_text or '').replace('\r\n', '\n').strip()
     meta = {}
     body = text
@@ -100,7 +99,11 @@ def _parse_markdown_doc(source_path: str, raw_text: str, base_dir: str = 'docs/b
             basename = os.path.basename(source_path)
             title = re.sub(r'\.(md|markdown)$', '', basename, flags=re.IGNORECASE)
 
-    category_name = (meta.get('category') or '').strip() or _infer_category_from_path(source_path, base_dir=base_dir)
+    # 如果同步源指定了固定模块名（例如 Agent 学习手册 / AI 知识库），优先归入该模块
+    if fixed_module:
+        category_name = fixed_module
+    else:
+        category_name = (meta.get('category') or '').strip() or _infer_category_from_path(source_path, base_dir=base_dir)
     tag_names = meta.get('tags') or []
 
     return {
@@ -111,57 +114,74 @@ def _parse_markdown_doc(source_path: str, raw_text: str, base_dir: str = 'docs/b
     }
 
 
-def _github_api_get(path: str, token: str = ''):
+def _https_get_text(host: str, path: str, headers: dict, timeout: int = 25) -> str:
+    conn = _IPv4HTTPSConnection(host, 443, timeout=timeout, context=ssl.create_default_context())
+    try:
+        conn.request('GET', path, headers=headers)
+        resp = conn.getresponse()
+        body = resp.read().decode('utf-8', errors='replace')
+        if resp.status != 200:
+            raise RuntimeError(f'{host} HTTP {resp.status}: {body[:200]}')
+        return body
+    finally:
+        conn.close()
+
+
+def _github_get_tree_paths(repo: str, branch: str, token: str = '') -> list[str]:
+    """通过 Git Trees API 一次性获取仓库全部文件路径（仅消耗 1 次 API 额度）"""
     headers = {
         'User-Agent': 'blog-backend-sync',
         'Accept': 'application/vnd.github+json',
     }
     if token:
         headers['Authorization'] = f'Bearer {token}'
-
-    conn = _IPv4HTTPSConnection('api.github.com', 443, timeout=20, context=ssl.create_default_context())
-    try:
-        conn.request('GET', path, headers=headers)
-        resp = conn.getresponse()
-        body = resp.read().decode('utf-8', errors='replace')
-        if resp.status != 200:
-            raise RuntimeError(f'GitHub API HTTP {resp.status}: {body[:200]}')
-        return json.loads(body)
-    finally:
-        conn.close()
+    api_path = f'/repos/{repo}/git/trees/{urllib.parse.quote(branch)}?recursive=1'
+    data = json.loads(_https_get_text('api.github.com', api_path, headers=headers))
+    return [
+        entry['path']
+        for entry in (data.get('tree') or [])
+        if entry.get('type') == 'blob' and entry.get('path')
+    ]
 
 
-def fetch_markdown_from_github(repo: str, dir_path: str, branch: str, token: str = ''):
-    """递归拉取 GitHub 指定目录下的所有 .md 文件，返回 [(source_path, raw_text), ...]"""
+def _github_download_raw(repo: str, branch: str, file_path: str, token: str = '') -> str:
+    """直接从 raw.githubusercontent.com 下载 Markdown 原文（不受 GitHub REST API 60次/小时限流）"""
+    headers = {'User-Agent': 'blog-backend-sync'}
+    if token:
+        headers['Authorization'] = f'Bearer {token}'
+    encoded_path = '/'.join(urllib.parse.quote(seg) for seg in file_path.strip('/').split('/'))
+    raw_path = f'/{repo}/{urllib.parse.quote(branch)}/{encoded_path}'
+    return _https_get_text('raw.githubusercontent.com', raw_path, headers=headers)
+
+
+def fetch_markdown_from_github(repo: str, dir_path: str, branch: str, token: str = '', tree_cache: dict | None = None):
+    """拉取 GitHub 指定目录下的所有 .md 文件，返回 [(repo_file_path, raw_text), ...]"""
+    cache_key = (repo, branch)
+    if tree_cache is not None and cache_key in tree_cache:
+        all_paths = tree_cache[cache_key]
+    else:
+        all_paths = _github_get_tree_paths(repo, branch, token=token)
+        if tree_cache is not None:
+            tree_cache[cache_key] = all_paths
+
+    prefix = dir_path.strip('/')
+    prefix_slash = prefix + '/' if prefix else ''
+    md_paths = sorted(
+        p for p in all_paths
+        if (not prefix_slash or p.startswith(prefix_slash) or p == prefix)
+        and p.lower().endswith(('.md', '.markdown'))
+    )
+
     docs = []
-
-    def _walk(rel_path: str):
-        encoded_path = urllib.parse.quote(rel_path.strip('/'))
-        api_path = f'/repos/{repo}/contents/{encoded_path}?ref={urllib.parse.quote(branch)}'
-        entries = _github_api_get(api_path, token=token)
-        if isinstance(entries, dict):
-            entries = [entries]
-        for entry in entries:
-            etype = entry.get('type')
-            epath = entry.get('path', '')
-            if etype == 'dir':
-                _walk(epath)
-            elif etype == 'file' and epath.lower().endswith(('.md', '.markdown')):
-                file_obj = _github_api_get(
-                    f'/repos/{repo}/contents/{urllib.parse.quote(epath)}?ref={urllib.parse.quote(branch)}',
-                    token=token,
-                )
-                content_b64 = (file_obj.get('content') or '').replace('\n', '')
-                raw_text = base64.b64decode(content_b64).decode('utf-8', errors='replace')
-                docs.append((epath, raw_text))
-
-    _walk(dir_path)
-    docs.sort(key=lambda x: x[0])
+    for p in md_paths:
+        raw_text = _github_download_raw(repo, branch, p, token=token)
+        if raw_text.strip():
+            docs.append((p, raw_text))
     return docs
 
 
 def fetch_markdown_from_local(local_dir: str, prefix_path: str = 'docs/blog'):
-    """从本地目录读取 .md 文件（自动作为私有仓库无 Token 或 GitHub 网络异常时的回退方案）"""
+    """从本地目录读取 .md 文件（作为私有仓库无 Token 或 GitHub 网络异常时的回退方案）"""
     docs = []
     if not local_dir or not os.path.isdir(local_dir):
         return docs
@@ -175,7 +195,9 @@ def fetch_markdown_from_local(local_dir: str, prefix_path: str = 'docs/blog'):
             rel = os.path.relpath(full_path, local_dir).replace(os.sep, '/')
             source_path = f'{prefix}/{rel}' if prefix else rel
             with open(full_path, 'r', encoding='utf-8', errors='replace') as f:
-                docs.append((source_path, f.read()))
+                content = f.read()
+                if content.strip():
+                    docs.append((source_path, content))
 
     docs.sort(key=lambda x: x[0])
     return docs
@@ -214,11 +236,29 @@ def _get_or_create_tags(names: list):
     return tags
 
 
+def _get_sync_sources():
+    configured = current_app.config.get('GITHUB_SYNC_SOURCES')
+    if configured:
+        # 允许测试覆盖 LOCAL_DOCS_DIR 时同步到第一个本地回退源
+        sources = [dict(s) for s in configured]
+        if sources and not sources[0].get('use_repo_prefix') and current_app.config.get('LOCAL_DOCS_DIR'):
+            sources[0]['local_dir'] = current_app.config['LOCAL_DOCS_DIR']
+        return sources
+    return [{
+        'repo': (current_app.config.get('GITHUB_SYNC_REPO') or 'maoemao/blog_backend').strip(),
+        'branch': (current_app.config.get('GITHUB_SYNC_BRANCH') or 'main').strip(),
+        'path': (current_app.config.get('GITHUB_SYNC_PATH') or 'docs/blog').strip(),
+        'module': None,
+        'use_repo_prefix': False,
+        'local_dir': current_app.config.get('LOCAL_DOCS_DIR') or '',
+    }]
+
+
 @sync_bp.route('/articles/sync-github', methods=['POST'])
 @jwt_required
 def sync_github_articles():
     """
-    从 GitHub 仓库（支持自动回退本地同步目录）幂等同步 Markdown 文章到博客（需 JWT 鉴权）
+    从配置的所有 GitHub 仓库/目录幂等同步 Markdown 文章到博客（需 JWT 鉴权）
     ---
     tags:
       - 文章管理
@@ -226,140 +266,189 @@ def sync_github_articles():
       - Bearer: []
     responses:
       200:
-        description: 返回新增、更新、跳过篇数及明细
+        description: 返回新增、更新、跳过篇数及各同步源明细
       401:
         description: 未登录或 Token 无效
     """
     user = get_current_user()
-    repo = (current_app.config.get('GITHUB_SYNC_REPO') or 'maoemao/blog_backend').strip()
-    branch = (current_app.config.get('GITHUB_SYNC_BRANCH') or 'main').strip()
-    dir_path = (current_app.config.get('GITHUB_SYNC_PATH') or 'docs/blog').strip()
     token = (current_app.config.get('GITHUB_TOKEN') or os.environ.get('GITHUB_TOKEN') or '').strip()
-    local_dir = current_app.config.get('LOCAL_DOCS_DIR') or ''
+    sources_cfg = _get_sync_sources()
 
-    source = 'github'
-    fallback_reason = None
-    try:
-        docs = fetch_markdown_from_github(repo, dir_path, branch, token=token)
-    except Exception as exc:
-        fallback_reason = str(exc)
-        docs = fetch_markdown_from_local(local_dir, prefix_path=dir_path)
-        if docs:
-            source = 'local'
-        else:
-            log_event(
-                category='api',
-                event='GITHUB_SYNC_ERROR',
-                level='ERROR',
-                request_id=get_request_id() or '-',
-                message=f'GitHub 同步失败且本地目录无可用文章：{fallback_reason[:160]}',
-                meta={'repo': repo, 'path': dir_path, 'error': fallback_reason[:300]},
-            )
-            return jsonify({
-                'error': 'Sync Failed',
-                'message': f'拉取 GitHub 文章失败（且本地目录暂无 .md 文件）：{fallback_reason}',
-            }), 502
+    tree_cache = {}
+    total_created = 0
+    total_updated = 0
+    total_skipped = 0
+    total_docs = 0
+    all_items = []
+    source_reports = []
+    used_sources = set()
 
-    created = 0
-    updated = 0
-    skipped = 0
-    items = []
+    for cfg in sources_cfg:
+        repo = (cfg.get('repo') or '').strip()
+        branch = (cfg.get('branch') or 'main').strip()
+        dir_path = (cfg.get('path') or '').strip()
+        fixed_module = cfg.get('module')
+        use_repo_prefix = bool(cfg.get('use_repo_prefix', False))
+        local_dir = cfg.get('local_dir') or ''
 
-    for source_path, raw_text in docs:
-        parsed = _parse_markdown_doc(source_path, raw_text, base_dir=dir_path)
-        hash_payload = json.dumps(parsed, ensure_ascii=False, sort_keys=True)
-        content_hash = hashlib.sha256(hash_payload.encode('utf-8')).hexdigest()
-
-        record = ArticleSyncRecord.query.filter_by(source_path=source_path).first()
-        existing_article = db.session.get(Article, record.article_id) if record else None
-
-        if record and existing_article:
-            if record.content_hash == content_hash:
-                skipped += 1
-                items.append({
-                    'source_path': source_path,
-                    'title': existing_article.title,
-                    'article_id': existing_article.id,
-                    'action': 'skipped',
+        src_type = 'github'
+        fallback_reason = None
+        try:
+            docs = fetch_markdown_from_github(repo, dir_path, branch, token=token, tree_cache=tree_cache)
+        except Exception as exc:
+            fallback_reason = str(exc)
+            docs = fetch_markdown_from_local(local_dir, prefix_path=dir_path) if local_dir else []
+            if docs:
+                src_type = 'local'
+            else:
+                source_reports.append({
+                    'repo': repo,
+                    'path': dir_path,
+                    'module': fixed_module,
+                    'status': 'error',
+                    'error': fallback_reason[:240],
                 })
                 continue
 
-            existing_article.title = parsed['title']
-            existing_article.content = parsed['content']
-            if parsed['category_name']:
-                cat = _get_or_create_category(parsed['category_name'])
-                existing_article.category_id = cat.id if cat else None
-            if parsed['tag_names']:
-                existing_article.tags = _get_or_create_tags(parsed['tag_names'])
-            record.content_hash = content_hash
-            record.synced_at = datetime.utcnow()
-            updated += 1
-            items.append({
-                'source_path': source_path,
-                'title': existing_article.title,
-                'article_id': existing_article.id,
-                'action': 'updated',
-            })
-        else:
-            cat = _get_or_create_category(parsed['category_name']) if parsed['category_name'] else None
-            article = Article(
-                title=parsed['title'],
-                content=parsed['content'],
-                author_id=user.id,
-                category_id=cat.id if cat else None,
-            )
-            if parsed['tag_names']:
-                article.tags = _get_or_create_tags(parsed['tag_names'])
-            db.session.add(article)
-            db.session.flush()
+        used_sources.add(src_type)
+        s_created = 0
+        s_updated = 0
+        s_skipped = 0
 
-            if record:
-                record.article_id = article.id
+        for raw_path, raw_text in docs:
+            source_path = f'{repo}/{raw_path}' if use_repo_prefix else raw_path
+            parsed = _parse_markdown_doc(
+                raw_path,
+                raw_text,
+                base_dir=dir_path,
+                fixed_module=fixed_module,
+            )
+            hash_payload = json.dumps(parsed, ensure_ascii=False, sort_keys=True)
+            content_hash = hashlib.sha256(hash_payload.encode('utf-8')).hexdigest()
+
+            record = ArticleSyncRecord.query.filter_by(source_path=source_path).first()
+            existing_article = db.session.get(Article, record.article_id) if record else None
+
+            if record and existing_article:
+                if record.content_hash == content_hash:
+                    s_skipped += 1
+                    all_items.append({
+                        'source_path': source_path,
+                        'title': existing_article.title,
+                        'article_id': existing_article.id,
+                        'action': 'skipped',
+                    })
+                    continue
+
+                existing_article.title = parsed['title']
+                existing_article.content = parsed['content']
+                if parsed['category_name']:
+                    cat = _get_or_create_category(parsed['category_name'])
+                    existing_article.category_id = cat.id if cat else None
+                if parsed['tag_names']:
+                    existing_article.tags = _get_or_create_tags(parsed['tag_names'])
                 record.content_hash = content_hash
                 record.synced_at = datetime.utcnow()
+                s_updated += 1
+                all_items.append({
+                    'source_path': source_path,
+                    'title': existing_article.title,
+                    'article_id': existing_article.id,
+                    'action': 'updated',
+                })
             else:
-                db.session.add(ArticleSyncRecord(
-                    source_path=source_path,
-                    article_id=article.id,
-                    content_hash=content_hash,
-                ))
-            created += 1
-            items.append({
-                'source_path': source_path,
-                'title': article.title,
-                'article_id': article.id,
-                'action': 'created',
-            })
+                cat = _get_or_create_category(parsed['category_name']) if parsed['category_name'] else None
+                article = Article(
+                    title=parsed['title'],
+                    content=parsed['content'],
+                    author_id=user.id,
+                    category_id=cat.id if cat else None,
+                )
+                if parsed['tag_names']:
+                    article.tags = _get_or_create_tags(parsed['tag_names'])
+                db.session.add(article)
+                db.session.flush()
+
+                if record:
+                    record.article_id = article.id
+                    record.content_hash = content_hash
+                    record.synced_at = datetime.utcnow()
+                else:
+                    db.session.add(ArticleSyncRecord(
+                        source_path=source_path,
+                        article_id=article.id,
+                        content_hash=content_hash,
+                    ))
+                s_created += 1
+                all_items.append({
+                    'source_path': source_path,
+                    'title': article.title,
+                    'article_id': article.id,
+                    'action': 'created',
+                })
+
+        total_created += s_created
+        total_updated += s_updated
+        total_skipped += s_skipped
+        total_docs += len(docs)
+        report = {
+            'repo': repo,
+            'path': dir_path,
+            'module': fixed_module,
+            'source': src_type,
+            'status': 'ok',
+            'total': len(docs),
+            'created': s_created,
+            'updated': s_updated,
+            'skipped': s_skipped,
+        }
+        if fallback_reason:
+            report['fallback_note'] = fallback_reason[:160]
+        source_reports.append(report)
+
+    if not used_sources and source_reports:
+        err_msg = '; '.join(f"{r['repo']}/{r['path']}: {r.get('error', '')}" for r in source_reports)
+        log_event(
+            category='api',
+            event='GITHUB_SYNC_ERROR',
+            level='ERROR',
+            request_id=get_request_id() or '-',
+            message=f'所有同步源均拉取失败：{err_msg[:200]}',
+            meta={'sources': source_reports},
+        )
+        return jsonify({
+            'error': 'Sync Failed',
+            'message': f'拉取 GitHub 文章失败：{err_msg[:240]}',
+            'sources': source_reports,
+        }), 502
 
     db.session.commit()
 
+    primary_source = 'github' if 'github' in used_sources else 'local'
     result = {
-        'source': source,
-        'repo': repo,
-        'branch': branch,
-        'path': dir_path,
-        'total': len(docs),
-        'created': created,
-        'updated': updated,
-        'skipped': skipped,
-        'items': items,
+        'source': primary_source,
+        'total': total_docs,
+        'created': total_created,
+        'updated': total_updated,
+        'skipped': total_skipped,
+        'sources': source_reports,
+        'items': all_items,
     }
-    if fallback_reason:
-        result['fallback_note'] = f'GitHub API 未直接读取成功，已自动从服务器本地仓库目录同步（原因: {fallback_reason[:120]}）'
+    if primary_source == 'local':
+        result['fallback_note'] = 'GitHub API 未直接读取成功，已自动从服务器本地仓库目录同步'
 
     log_event(
         category='api',
         event='GITHUB_SYNC',
         request_id=get_request_id() or '-',
-        message=f'文章同步完成（来源: {source}）：新增 {created} 篇，更新 {updated} 篇，跳过 {skipped} 篇',
+        message=f'多源文章同步完成（来源: {primary_source}）：新增 {total_created} 篇，更新 {total_updated} 篇，跳过 {total_skipped} 篇',
         meta={
             'user': user.username,
-            'source': source,
-            'repo': repo,
-            'path': dir_path,
-            'created': created,
-            'updated': updated,
-            'skipped': skipped,
+            'source': primary_source,
+            'created': total_created,
+            'updated': total_updated,
+            'skipped': total_skipped,
+            'sources': source_reports,
         },
     )
 

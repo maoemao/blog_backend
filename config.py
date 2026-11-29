@@ -17,7 +17,7 @@ class Config:
     CHAT_DAILY_LIMIT = int(os.environ.get('CHAT_DAILY_LIMIT', '50'))
     LOG_FILE = os.environ.get('LOG_FILE', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs', 'app.jsonl'))
 
-    # GitHub Markdown 文章同步配置（默认同步本仓库 docs/blog，私有仓库可配 GITHUB_TOKEN 或自动回退本地目录）
+    # GitHub Markdown 文章同步配置（支持多仓库/多目录，默认同步本仓库 docs/blog + my-ai-journey 两个专栏）
     GITHUB_SYNC_REPO = os.environ.get('GITHUB_SYNC_REPO', 'maoemao/blog_backend')
     GITHUB_SYNC_BRANCH = os.environ.get('GITHUB_SYNC_BRANCH', 'main')
     GITHUB_SYNC_PATH = os.environ.get('GITHUB_SYNC_PATH', 'docs/blog')
@@ -26,6 +26,32 @@ class Config:
         'LOCAL_DOCS_DIR',
         os.path.join(os.path.dirname(os.path.abspath(__file__)), 'docs', 'blog'),
     )
+    GITHUB_SYNC_SOURCES = [
+        {
+            'repo': GITHUB_SYNC_REPO,
+            'branch': GITHUB_SYNC_BRANCH,
+            'path': GITHUB_SYNC_PATH,
+            'module': None,  # 按子文件夹名自动映射模块（博客搭建 / AI聊天模块 / 日志系统）
+            'use_repo_prefix': False,  # 兼容已有的 docs/blog/... 映射记录
+            'local_dir': LOCAL_DOCS_DIR,
+        },
+        {
+            'repo': 'maoemao/my-ai-journey',
+            'branch': 'main',
+            'path': 'agent_handbook',
+            'module': 'Agent 学习手册',
+            'use_repo_prefix': True,
+            'local_dir': '',
+        },
+        {
+            'repo': 'maoemao/my-ai-journey',
+            'branch': 'main',
+            'path': 'my_ai_knowledge_base',
+            'module': 'AI 知识库',
+            'use_repo_prefix': True,
+            'local_dir': '',
+        },
+    ]
 
 class TestConfig(Config):
     TESTING = True

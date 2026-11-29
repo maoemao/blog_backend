@@ -7,7 +7,15 @@ def test_sync_requires_auth(client):
     assert resp.status_code == 401
 
 
-def test_sync_github_idempotent_create_skip_update(client, auth_headers, monkeypatch):
+def test_sync_github_idempotent_create_skip_update(client, auth_headers, app, monkeypatch):
+    app.config['GITHUB_SYNC_SOURCES'] = [{
+        'repo': 'maoemao/blog_backend',
+        'branch': 'main',
+        'path': 'docs/blog',
+        'module': None,
+        'use_repo_prefix': False,
+        'local_dir': '',
+    }]
     sample_docs = [
         (
             'docs/blog/01-intro.md',
@@ -22,7 +30,7 @@ def test_sync_github_idempotent_create_skip_update(client, auth_headers, monkeyp
     monkeypatch.setattr(
         sync_routes,
         'fetch_markdown_from_github',
-        lambda repo, dir_path, branch, token='': list(sample_docs),
+        lambda repo, dir_path, branch, token='', tree_cache=None: list(sample_docs),
     )
 
     # 1. 首次同步：应新增 2 篇
@@ -69,6 +77,14 @@ def test_sync_fallback_to_local_docs(client, auth_headers, app, tmp_path, monkey
     sub.mkdir()
     (sub / 'hello.md').write_text('# 本地回退测试\n\n内容来自本地目录。', encoding='utf-8')
     app.config['LOCAL_DOCS_DIR'] = str(tmp_path)
+    app.config['GITHUB_SYNC_SOURCES'] = [{
+        'repo': 'maoemao/blog_backend',
+        'branch': 'main',
+        'path': 'docs/blog',
+        'module': None,
+        'use_repo_prefix': False,
+        'local_dir': str(tmp_path),
+    }]
 
     def fail_github(*args, **kwargs):
         raise RuntimeError('GitHub API HTTP 404: private repo')
@@ -88,37 +104,45 @@ def test_sync_fallback_to_local_docs(client, auth_headers, app, tmp_path, monkey
     assert art.category.name == 'AI聊天模块'
 
 
-def test_articles_modules_grouping_and_ordering(client, auth_headers, monkeypatch):
-    # 故意乱序输入，验证 /api/articles/modules 能按文件夹分组并按 01 -> 02 -> 03 排序
-    docs = [
-        ('docs/blog/博客搭建/03-部署.md', '# 第三篇 部署'),
-        ('docs/blog/AI聊天模块/02-技术.md', '# 第二篇 技术'),
-        ('docs/blog/博客搭建/01-思路.md', '# 第一篇 思路'),
-        ('docs/blog/AI聊天模块/01-运维.md', '# 第一篇 运维'),
-        ('docs/blog/博客搭建/02-架构.md', '# 第二篇 架构'),
-    ]
+def test_articles_modules_grouping_and_multi_repo_sync(client, auth_headers, app, monkeypatch):
+    mock_map = {
+        ('maoemao/blog_backend', 'docs/blog'): [
+            ('docs/blog/博客搭建/02-架构.md', '# 第二篇 架构\n\n架构正文。'),
+            ('docs/blog/博客搭建/01-思路.md', '# 第一篇 思路\n\n思路正文。'),
+        ],
+        ('maoemao/my-ai-journey', 'agent_handbook'): [
+            ('agent_handbook/02-memory.md', '# Agent 记忆\n\n记忆正文。'),
+            ('agent_handbook/01-loop.md', '# Agent 循环\n\n循环正文。'),
+        ],
+        ('maoemao/my-ai-journey', 'my_ai_knowledge_base'): [
+            ('my_ai_knowledge_base/01-rag.md', '# RAG 笔记\n\nRAG 正文。'),
+        ],
+    }
+
     monkeypatch.setattr(
         sync_routes,
         'fetch_markdown_from_github',
-        lambda repo, dir_path, branch, token='': list(docs),
+        lambda repo, dir_path, branch, token='', tree_cache=None: list(mock_map.get((repo, dir_path), [])),
     )
+
     r_sync = client.post('/api/articles/sync-github', headers=auth_headers)
     assert r_sync.status_code == 200
+    sync_data = r_sync.get_json()
+    assert sync_data['created'] == 5
 
     resp = client.get('/api/articles/modules')
     assert resp.status_code == 200
     data = resp.get_json()
-    assert data['total_modules'] == 2
+    assert data['total_modules'] == 3
     assert data['total_articles'] == 5
 
     mods = {m['name']: m for m in data['modules']}
-    assert [a['title'] for a in mods['博客搭建']['articles']] == [
-        '第一篇 思路',
-        '第二篇 架构',
-        '第三篇 部署',
-    ]
-    assert [a['seq'] for a in mods['博客搭建']['articles']] == [1, 2, 3]
-    assert [a['title'] for a in mods['AI聊天模块']['articles']] == [
-        '第一篇 运维',
-        '第二篇 技术',
-    ]
+    assert [a['title'] for a in mods['博客搭建']['articles']] == ['第一篇 思路', '第二篇 架构']
+    assert [a['title'] for a in mods['Agent 学习手册']['articles']] == ['Agent 循环', 'Agent 记忆']
+    assert [a['title'] for a in mods['AI 知识库']['articles']] == ['RAG 笔记']
+
+    # 验证模块接口不返回 content 与 email，返回 description
+    sample_art = mods['Agent 学习手册']['articles'][0]
+    assert 'content' not in sample_art
+    assert 'description' in sample_art
+    assert 'email' not in (sample_art.get('author') or {})

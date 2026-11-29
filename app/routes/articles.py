@@ -18,9 +18,11 @@ def _module_from_source_path(source_path: str, base_dir: str = 'docs/blog'):
         return None
     norm_path = source_path.replace('\\', '/').strip('/')
     norm_base = (base_dir or 'docs/blog').replace('\\', '/').strip('/')
-    rel = norm_path[len(norm_base) + 1:] if norm_base and norm_path.startswith(norm_base + '/') else norm_path
-    parts = [p for p in rel.split('/') if p]
-    return parts[0] if len(parts) >= 2 else None
+    if norm_base and norm_path.startswith(norm_base + '/'):
+        rel = norm_path[len(norm_base) + 1:]
+        parts = [p for p in rel.split('/') if p]
+        return parts[0] if len(parts) >= 2 else None
+    return None
 
 
 def _article_sort_key(article, source_path: str):
