@@ -232,11 +232,11 @@ def test_gemini_model_falls_back_on_503(monkeypatch):
         api_key='test-key',
         model='gemini-3.1-flash-lite',
         max_retries=1,
-        fallback_models=['gemini-2.5-flash'],
+        fallback_models=['gemini-3.8-flash'],
     )
     reply = m.next([{'role': 'user', 'content': '你好'}], [])
     assert reply.content == '已通过备用模型完成回答。'
-    assert called_models == ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite', 'gemini-2.5-flash']
+    assert called_models == ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash']
 
 
 def test_chat_history_saved_and_paginated_5_per_page(client, auth_headers, app, monkeypatch):
