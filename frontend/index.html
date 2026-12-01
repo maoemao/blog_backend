@@ -305,6 +305,21 @@
       font-size: 12px; color: var(--muted); background: var(--accent-soft);
       border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px;
     }
+    .chat-history-bar {
+      display: flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 4px 0 8px; font-size: 12px; color: var(--muted);
+    }
+    .chat-msg-foot {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 11.5px; color: var(--muted); padding: 0 2px;
+    }
+    .chat-msg-actions { display: inline-flex; align-items: center; gap: 8px; }
+    .chat-link-btn {
+      background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer;
+      font-size: 11.5px;
+    }
+    .chat-link-btn:hover { text-decoration: underline; }
+    .chat-link-btn.danger { color: var(--danger); }
     .chat-input-bar {
       padding: 12px 16px; border-top: 1px solid var(--border);
       display: flex; gap: 8px; align-items: flex-end; background: var(--card);
@@ -573,12 +588,13 @@
           <span class="chat-quota-pill" id="chatQuotaBadge">今日剩余 --/50</span>
         </div>
         <div style="display:flex;gap:6px;">
-          <button class="btn sm" type="button" id="chatClearBtn">清空</button>
+          <button class="btn sm" type="button" id="chatClearBtn">清空历史</button>
           <button class="btn sm" type="button" id="chatCloseBtn">关闭</button>
         </div>
       </div>
       <div class="chat-toolbar">
         <label><input type="checkbox" id="chatUseBlogCtx" checked /> 结合本站博客检索</label>
+        <label><input type="checkbox" id="chatUseHistory" checked /> 带上历史对话</label>
         <label><input type="checkbox" id="chatShowEvents" /> 显示执行记录</label>
       </div>
       <div class="chat-body-split">
@@ -886,7 +902,15 @@
     function logout(notify = true) {
       if (chatState.abortController) chatState.abortController.abort();
       chatState.messages = [];
+      chatState.turns = [];
+      chatState.activeTurnIdx = -1;
       chatState.threadId = '';
+      chatState.historyLoaded = false;
+      chatState.historyLoading = false;
+      chatState.historyPage = 0;
+      chatState.historyTotal = 0;
+      chatState.historyPages = 0;
+      chatState.historyHasMore = false;
       state.token = '';
       state.user = null;
       localStorage.removeItem('blog_token');
@@ -1487,15 +1511,22 @@
     $('addCatBtn').addEventListener('click', () => openMetaModal('categories'));
     $('addTagBtn').addEventListener('click', () => openMetaModal('tags'));
 
-    // ===== AI 助手（仅登录后可见，基于 POST + ReadableStream 消费 AG-UI SSE + 执行记录面板） =====
+    // ===== AI 助手（仅登录后可见，基于 POST + ReadableStream 消费 AG-UI SSE + 执行记录面板 + 分页历史） =====
     const chatState = {
       threadId: '',
-      messages: [], // [{ role: 'user'|'assistant', content: '', toolSummary: '' }]
-      turns: [],    // [{ question, model, startedAt, finishedAt, steps: [{ key, node, title, detail }] }]
+      messages: [], // [{ role: 'user'|'assistant', content: '', toolSummary: '', turnId?: number, createdAt?: string, turnRef?: object }]
+      turns: [],    // [{ id?, question, model, modelSteps, durationMs?, startedAt, finishedAt, createdAt?, steps: [{ key, node, title, detail }] }]
       activeTurnIdx: -1,
       streaming: false,
       abortController: null,
       quota: null,
+      historyLoaded: false,
+      historyLoading: false,
+      historyPage: 0,
+      historyPerPage: 5,
+      historyTotal: 0,
+      historyPages: 0,
+      historyHasMore: false,
     };
 
     function updateQuotaBadge(q) {
@@ -1526,16 +1557,142 @@
       if (!$('chatDrawerMask').dataset.inited) {
         $('chatDrawerMask').dataset.inited = '1';
         $('chatShowEvents').checked = window.innerWidth >= 960;
+        const savedUseHistory = localStorage.getItem('blog_chat_use_history');
+        $('chatUseHistory').checked = savedUseHistory === null ? true : savedUseHistory === '1';
       }
       syncTracePanelVisibility();
       $('chatDrawerMask').classList.add('open');
       fetchChatQuota();
+      if (!chatState.historyLoaded) {
+        loadChatHistory(1, false);
+      }
       $('chatInput').focus();
     }
 
     function closeChatDrawer() {
       const mask = $('chatDrawerMask');
       if (mask) mask.classList.remove('open');
+    }
+
+    function buildHistoryPair(item) {
+      const turn = {
+        id: item.id,
+        question: item.question || '',
+        model: item.model || '',
+        modelSteps: item.steps || 0,
+        durationMs: item.duration_ms || null,
+        startedAt: 0,
+        finishedAt: item.duration_ms || 0,
+        createdAt: item.created_at || '',
+        steps: (item.trace || []).map((s, idx) => ({
+          key: `hist_${item.id}_${idx}_${s.node || 'step'}`,
+          node: s.node || 'step',
+          title: s.title || '',
+          detail: s.detail ?? {},
+        })),
+      };
+      const cited = Array.isArray(item.cited_articles) ? item.cited_articles : [];
+      const toolSummary = cited.length
+        ? `🔍 本轮参考站内笔记（${cited.length} 篇）：${cited.map(a => `《${a.title}》`).join('、')}`
+        : '';
+      const userMsg = {
+        role: 'user',
+        content: item.question || '',
+        turnId: item.id,
+        createdAt: item.created_at || '',
+        turnRef: turn,
+      };
+      const assistantMsg = {
+        role: 'assistant',
+        content: item.answer || '',
+        toolSummary,
+        turnId: item.id,
+        createdAt: item.created_at || '',
+        turnRef: turn,
+      };
+      return { turn, userMsg, assistantMsg };
+    }
+
+    async function loadChatHistory(page = 1, prepend = false) {
+      if (!state.token || chatState.historyLoading) return;
+      chatState.historyLoading = true;
+      renderChatMessages({ keepScroll: prepend });
+      try {
+        const data = await apiFetch(`/chat/history?page=${page}&per_page=${chatState.historyPerPage}`);
+        const items = Array.isArray(data.items) ? data.items : [];
+        const existingIds = new Set(chatState.turns.map(t => t.id).filter(Boolean));
+        const chronological = items.slice().reverse().filter(item => !existingIds.has(item.id));
+        const newTurns = [];
+        const newMsgs = [];
+        chronological.forEach(item => {
+          const { turn, userMsg, assistantMsg } = buildHistoryPair(item);
+          newTurns.push(turn);
+          newMsgs.push(userMsg, assistantMsg);
+        });
+
+        chatState.historyLoaded = true;
+        chatState.historyPage = data.page || page;
+        chatState.historyTotal = data.total || 0;
+        chatState.historyPages = data.pages || 0;
+        chatState.historyHasMore = Boolean(data.has_more);
+
+        if (prepend) {
+          const wrap = $('chatMessages');
+          const prevHeight = wrap.scrollHeight;
+          const prevTop = wrap.scrollTop;
+          chatState.turns = [...newTurns, ...chatState.turns];
+          chatState.messages = [...newMsgs, ...chatState.messages];
+          if (chatState.activeTurnIdx >= 0) {
+            chatState.activeTurnIdx += newTurns.length;
+          }
+          refreshTurnPicker();
+          renderChatMessages({ keepScroll: true });
+          wrap.scrollTop = prevTop + (wrap.scrollHeight - prevHeight);
+        } else {
+          chatState.turns = newTurns;
+          chatState.messages = newMsgs;
+          chatState.activeTurnIdx = chatState.turns.length - 1;
+          refreshTurnPicker();
+          renderChatMessages();
+          renderTracePanel(chatState.activeTurnIdx);
+        }
+      } catch (err) {
+        toast(`加载历史对话失败：${err.message}`, 'err');
+      } finally {
+        chatState.historyLoading = false;
+        renderChatMessages({ keepScroll: prepend });
+      }
+    }
+
+    function viewTurnTrace(turnIdx) {
+      if (turnIdx < 0 || turnIdx >= chatState.turns.length) return;
+      chatState.activeTurnIdx = turnIdx;
+      if (!$('chatShowEvents').checked) {
+        $('chatShowEvents').checked = true;
+        syncTracePanelVisibility();
+      }
+      refreshTurnPicker();
+      renderTracePanel(turnIdx);
+    }
+
+    async function deleteHistoryTurn(turnId) {
+      if (!turnId || chatState.streaming) return;
+      if (!confirm('确认删除这条历史对话吗？')) return;
+      try {
+        await apiFetch(`/chat/history/${turnId}`, { method: 'DELETE' });
+        chatState.turns = chatState.turns.filter(t => t.id !== turnId);
+        chatState.messages = chatState.messages.filter(m => m.turnId !== turnId);
+        chatState.historyTotal = Math.max(0, chatState.historyTotal - 1);
+        if (chatState.activeTurnIdx >= chatState.turns.length) {
+          chatState.activeTurnIdx = chatState.turns.length - 1;
+        }
+        refreshTurnPicker();
+        renderChatMessages({ keepScroll: true });
+        renderTracePanel(chatState.activeTurnIdx);
+        toast('已删除该条对话');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
     }
 
     function upsertTurnStep(turn, key, node, title, detail) {
@@ -1589,7 +1746,10 @@
       );
 
       const modelCalls = turn.modelSteps || turn.steps.filter(s => s.node === 'model').length;
-      const durText = turn.finishedAt ? ` · ${turn.finishedAt - turn.startedAt}ms` : ' · 执行中…';
+      const elapsed = turn.durationMs != null
+        ? turn.durationMs
+        : (turn.finishedAt && turn.startedAt ? turn.finishedAt - turn.startedAt : null);
+      const durText = elapsed != null ? ` · ${elapsed}ms` : ' · 执行中…';
       meta.textContent = `模型调用 ${modelCalls} 次${durText}`;
 
       if (!turn.steps.length) {
@@ -1646,23 +1806,59 @@
       }
     }
 
-    function renderChatMessages() {
+    function renderChatMessages(opts = {}) {
       const wrap = $('chatMessages');
       if (!chatState.messages.length) {
+        if (chatState.historyLoading) {
+          wrap.innerHTML = '<div class="empty" style="padding:32px 12px;">正在加载历史对话…</div>';
+          return;
+        }
         wrap.innerHTML = '<div class="empty" style="padding:32px 12px;">已重构为 Memory + Graph + Tools + Harness Agent 架构。<br />直接提问，或说「以后默认只看 AI 知识库」测试 SQLite 持久记忆～</div>';
         return;
       }
-      wrap.innerHTML = chatState.messages.map(m => {
+
+      let topBarHtml = '';
+      if (chatState.historyHasMore) {
+        const loadedTurns = chatState.turns.length;
+        const totalTurns = Math.max(chatState.historyTotal, loadedTurns);
+        const btnLabel = chatState.historyLoading
+          ? '正在加载更早对话…'
+          : `加载更早对话（已显示 ${loadedTurns}/${totalTurns} 条 · 每页 ${chatState.historyPerPage} 条）`;
+        topBarHtml = `
+          <div class="chat-history-bar">
+            <button class="btn sm" type="button" ${chatState.historyLoading ? 'disabled' : ''} onclick="loadChatHistory(${chatState.historyPage + 1}, true)">${btnLabel}</button>
+          </div>
+        `;
+      } else if (chatState.historyTotal > 0) {
+        topBarHtml = `<div class="chat-history-bar">已加载全部 ${Math.max(chatState.historyTotal, chatState.turns.length)} 条历史对话</div>`;
+      }
+
+      const bodyHtml = chatState.messages.map(m => {
         if (m.role === 'user') {
           return `<div class="chat-msg user"><div class="chat-bubble">${esc(m.content)}</div></div>`;
         }
         const toolHtml = m.toolSummary ? `<div class="chat-tool-badge">${esc(m.toolSummary)}</div>` : '';
-        const bodyHtml = m.content
+        const contentHtml = m.content
           ? `<div class="chat-bubble markdown-body">${renderMarkdown(m.content)}</div>`
           : `<div class="chat-bubble" style="color:var(--muted);">Agent 执行中...</div>`;
-        return `<div class="chat-msg assistant">${toolHtml}${bodyHtml}</div>`;
+        const turnIdx = m.turnRef ? chatState.turns.indexOf(m.turnRef) : -1;
+        const timeText = m.createdAt ? fmtDate(m.createdAt) : '';
+        const traceBtn = turnIdx >= 0
+          ? `<button class="chat-link-btn" type="button" onclick="viewTurnTrace(${turnIdx})">查看执行记录</button>`
+          : '';
+        const delBtn = m.turnId
+          ? `<button class="chat-link-btn danger" type="button" onclick="deleteHistoryTurn(${m.turnId})">删除</button>`
+          : '';
+        const footHtml = (timeText || traceBtn || delBtn)
+          ? `<div class="chat-msg-foot"><span>${esc(timeText)}</span><span class="chat-msg-actions">${traceBtn}${delBtn}</span></div>`
+          : '';
+        return `<div class="chat-msg assistant">${toolHtml}${contentHtml}${footHtml}</div>`;
       }).join('');
-      wrap.scrollTop = wrap.scrollHeight;
+
+      wrap.innerHTML = topBarHtml + bodyHtml;
+      if (!opts.keepScroll) {
+        wrap.scrollTop = wrap.scrollHeight;
+      }
     }
 
     function setChatStreaming(running) {
@@ -1676,22 +1872,25 @@
       if (!text || chatState.streaming) return;
       if (!state.token) { toast('请先登录', 'err'); return; }
 
-      chatState.messages.push({ role: 'user', content: text });
-      const assistantMsg = { role: 'assistant', content: '', toolSummary: '' };
-      chatState.messages.push(assistantMsg);
-      renderChatMessages();
-
       const turn = {
+        id: null,
         question: text,
         model: '',
         modelSteps: 0,
+        durationMs: null,
         startedAt: Date.now(),
         finishedAt: null,
+        createdAt: new Date().toISOString(),
         steps: [],
       };
+      const userMsg = { role: 'user', content: text, turnId: null, createdAt: turn.createdAt, turnRef: turn };
+      const assistantMsg = { role: 'assistant', content: '', toolSummary: '', turnId: null, createdAt: turn.createdAt, turnRef: turn };
+
+      chatState.messages.push(userMsg, assistantMsg);
       chatState.turns.push(turn);
       chatState.activeTurnIdx = chatState.turns.length - 1;
       refreshTurnPicker();
+      renderChatMessages();
       renderTracePanel(chatState.activeTurnIdx);
 
       const controller = new AbortController();
@@ -1699,9 +1898,14 @@
       setChatStreaming(true);
 
       try {
-        const history = chatState.messages
-          .slice(0, -1)
-          .map(m => ({ role: m.role, content: m.content }));
+        // 根据「带上历史对话」开关决定是否携带上一轮上下文（开启时最多带最近 6 轮）
+        const includeHistory = $('chatUseHistory').checked;
+        const history = includeHistory
+          ? chatState.messages
+              .slice(0, -1)
+              .slice(-13)
+              .map(m => ({ role: m.role, content: m.content }))
+          : [{ role: 'user', content: text }];
 
         const res = await fetch(`${API}/chat`, {
           method: 'POST',
@@ -1712,6 +1916,7 @@
           body: JSON.stringify({
             threadId: chatState.threadId || undefined,
             use_blog_context: $('chatUseBlogCtx').checked,
+            include_history: includeHistory,
             messages: history,
           }),
           signal: controller.signal,
@@ -1750,6 +1955,17 @@
               chatState.threadId = evt.threadId;
             } else if (evt.type === 'STATE_SNAPSHOT' && evt.snapshot) {
               if (evt.snapshot.quota) updateQuotaBadge(evt.snapshot.quota);
+              if (evt.snapshot.turn_id && !turn.id) {
+                turn.id = evt.snapshot.turn_id;
+                userMsg.turnId = evt.snapshot.turn_id;
+                assistantMsg.turnId = evt.snapshot.turn_id;
+                if (evt.snapshot.created_at) {
+                  turn.createdAt = evt.snapshot.created_at;
+                  userMsg.createdAt = evt.snapshot.created_at;
+                  assistantMsg.createdAt = evt.snapshot.created_at;
+                }
+                chatState.historyTotal += 1;
+              }
               if (Array.isArray(evt.snapshot.cited_articles) && evt.snapshot.cited_articles.length) {
                 const titles = evt.snapshot.cited_articles.map(a => `《${a.title}》`).join('、');
                 assistantMsg.toolSummary = `🔍 本轮参考站内笔记（${evt.snapshot.cited_articles.length} 篇）：${titles}`;
@@ -1782,23 +1998,41 @@
       } finally {
         chatState.abortController = null;
         setChatStreaming(false);
+        renderChatMessages();
       }
     }
 
     $('chatEntryBtn').addEventListener('click', openChatDrawer);
     $('chatCloseBtn').addEventListener('click', closeChatDrawer);
     $('chatDrawerMask').addEventListener('click', e => { if (e.target === $('chatDrawerMask')) closeChatDrawer(); });
-    $('chatClearBtn').addEventListener('click', () => {
+    $('chatClearBtn').addEventListener('click', async () => {
       if (chatState.streaming) return;
-      chatState.messages = [];
-      chatState.turns = [];
-      chatState.activeTurnIdx = -1;
-      chatState.threadId = '';
-      refreshTurnPicker();
-      renderChatMessages();
-      renderTracePanel(-1);
+      if (chatState.historyTotal > 0 || chatState.messages.length > 0) {
+        if (!confirm('确认清空所有已保存的对话历史记录吗？')) return;
+      }
+      try {
+        await apiFetch('/chat/history', { method: 'DELETE' });
+        chatState.messages = [];
+        chatState.turns = [];
+        chatState.activeTurnIdx = -1;
+        chatState.threadId = '';
+        chatState.historyLoaded = true;
+        chatState.historyPage = 1;
+        chatState.historyTotal = 0;
+        chatState.historyPages = 0;
+        chatState.historyHasMore = false;
+        refreshTurnPicker();
+        renderChatMessages();
+        renderTracePanel(-1);
+        toast('对话历史已清空');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
     });
     $('chatShowEvents').addEventListener('change', syncTracePanelVisibility);
+    $('chatUseHistory').addEventListener('change', e => {
+      localStorage.setItem('blog_chat_use_history', e.target.checked ? '1' : '0');
+    });
     $('chatTurnSelect').addEventListener('change', e => {
       chatState.activeTurnIdx = Number(e.target.value);
       renderTracePanel(chatState.activeTurnIdx);

@@ -37,11 +37,23 @@ def initial_messages(
         trimmed = list(history)
         if trimmed and trimmed[-1].get('role') == 'user' and (trimmed[-1].get('content') or '').strip() == question.strip():
             trimmed = trimmed[:-1]
+
+        # 过滤掉此前失败/报错的占位轮次（如超时提示），避免坏历史污染后续对话
+        cleaned: list[dict] = []
         for item in trimmed[-8:]:
             role = item.get('role')
             content = (item.get('content') or '').strip()
-            if role in ('user', 'assistant') and content:
-                msgs.append({'role': role, 'content': content})
+            if role not in ('user', 'assistant') or not content:
+                continue
+            if role == 'assistant' and (
+                content.startswith('本轮未能生成可发布的回答')
+                or content.startswith('⚠️')
+            ):
+                if cleaned and cleaned[-1].get('role') == 'user':
+                    cleaned.pop()
+                continue
+            cleaned.append({'role': role, 'content': content})
+        msgs.extend(cleaned)
 
     msgs.append({'role': 'user', 'content': question})
     return msgs

@@ -10,6 +10,7 @@ from app import db
 from app.agent.graph import iter_turn
 from app.agent.memory import BlogMemory
 from app.agent.model import GeminiModel
+from app.models.chat_turn import ChatTurn
 from app.models.chat_usage import ChatUsage
 from app.utils.auth import get_current_user, jwt_required
 from app.utils.logger import get_client_ip, log_event
@@ -37,9 +38,22 @@ def _get_gemini_model():
     return (current_app.config.get('GEMINI_MODEL') or os.environ.get('GEMINI_MODEL') or 'gemini-3.1-flash-lite').strip()
 
 
+def _get_gemini_fallback_models() -> list[str]:
+    raw = (
+        current_app.config.get('GEMINI_FALLBACK_MODELS')
+        or os.environ.get('GEMINI_FALLBACK_MODELS')
+        or 'gemini-2.5-flash'
+    )
+    return [m.strip() for m in str(raw).split(',') if m.strip()]
+
+
 def _create_model(api_key: str, model_name: str):
     """模型工厂函数（便于单元测试通过 monkeypatch 注入假模型）"""
-    return GeminiModel(api_key=api_key, model=model_name)
+    return GeminiModel(
+        api_key=api_key,
+        model=model_name,
+        fallback_models=_get_gemini_fallback_models(),
+    )
 
 
 def _sse_event(payload: dict) -> str:
@@ -90,6 +104,94 @@ def get_chat_quota():
         'model': _get_gemini_model(),
         'memory': pref.to_dict() if pref else None,
     }), 200
+
+
+@chat_bp.route('/chat/history', methods=['GET'])
+@jwt_required
+def get_chat_history():
+    """
+    分页查询当前用户的 AI 助手历史对话记录（默认每页 5 条，按最新倒序）
+    ---
+    tags:
+      - AI 助手
+    security:
+      - Bearer: []
+    parameters:
+      - name: page
+        in: query
+        type: integer
+        default: 1
+      - name: per_page
+        in: query
+        type: integer
+        default: 5
+    responses:
+      200:
+        description: 返回分页后的对话历史列表
+      401:
+        description: 未登录或 Token 无效
+    """
+    user = get_current_user()
+    page = max(1, request.args.get('page', 1, type=int) or 1)
+    per_page = request.args.get('per_page', 5, type=int) or 5
+    per_page = max(1, min(50, per_page))
+
+    query = ChatTurn.query.filter_by(user_id=user.id).order_by(ChatTurn.id.desc())
+    pagination = query.paginate(page=page, per_page=per_page, error_out=False)
+
+    return jsonify({
+        'items': [item.to_dict() for item in pagination.items],
+        'total': pagination.total,
+        'page': pagination.page,
+        'per_page': pagination.per_page,
+        'pages': pagination.pages,
+        'has_more': pagination.has_next,
+    }), 200
+
+
+@chat_bp.route('/chat/history', methods=['DELETE'])
+@jwt_required
+def clear_chat_history():
+    """
+    清空当前用户的全部 AI 对话历史记录
+    ---
+    tags:
+      - AI 助手
+    security:
+      - Bearer: []
+    responses:
+      200:
+        description: 清空成功
+    """
+    user = get_current_user()
+    deleted = ChatTurn.query.filter_by(user_id=user.id).delete()
+    db.session.commit()
+    return jsonify({'deleted': deleted}), 200
+
+
+@chat_bp.route('/chat/history/<int:turn_id>', methods=['DELETE'])
+@jwt_required
+def delete_chat_history_item(turn_id):
+    """
+    删除当前用户的单条 AI 对话历史记录
+    ---
+    tags:
+      - AI 助手
+    security:
+      - Bearer: []
+    responses:
+      200:
+        description: 删除成功
+      404:
+        description: 记录不存在
+    """
+    user = get_current_user()
+    turn = ChatTurn.query.filter_by(id=turn_id, user_id=user.id).first()
+    if not turn:
+        return jsonify({'error': 'Not Found', 'message': '对话记录不存在'}), 404
+    db.session.delete(turn)
+    db.session.commit()
+    return jsonify({'deleted': 1, 'id': turn_id}), 200
 
 
 @chat_bp.route('/chat', methods=['POST'])
@@ -158,6 +260,7 @@ def chat_stream():
     run_id = f'run_{uuid.uuid4().hex[:12]}'
     message_id = f'msg_{uuid.uuid4().hex[:12]}'
     use_blog_context = data.get('use_blog_context', True) is not False
+    include_history = data.get('include_history', True) is not False
     model_name = _get_gemini_model()
 
     req_id = get_request_id() or '-'
@@ -187,6 +290,7 @@ def chat_stream():
                 'thread_id': thread_id,
                 'run_id': run_id,
                 'use_blog_context': use_blog_context,
+                'include_history': include_history,
                 'query_preview': latest_user_msg[:80],
             },
         )
@@ -212,7 +316,7 @@ def chat_stream():
                 memory=memory,
                 user_id=user_id,
                 question=latest_user_msg,
-                history=messages,
+                history=messages if include_history else [],
                 use_blog_context=use_blog_context,
             )
 
@@ -240,7 +344,30 @@ def chat_stream():
             if turn_result is None:
                 raise RuntimeError('Agent 未返回结果')
 
-            # 同步最新的 SQLite 记忆与模型调用步数到前端
+            # 持久化保存本轮对话（含执行轨迹与引用文章）到 SQLite
+            saved_turn_id = None
+            saved_created_at = None
+            try:
+                turn_record = ChatTurn(
+                    user_id=user_id,
+                    thread_id=thread_id,
+                    question=latest_user_msg,
+                    answer=turn_result.answer or '',
+                    status=turn_result.status or 'ok',
+                    model=model_name,
+                    steps=turn_result.steps or 0,
+                    duration_ms=int((time.time() - stream_start) * 1000),
+                    cited_articles_json=json.dumps(turn_result.cited_articles or [], ensure_ascii=False),
+                    trace_json=json.dumps([t.to_dict() for t in (turn_result.trace or [])], ensure_ascii=False),
+                )
+                db.session.add(turn_record)
+                db.session.commit()
+                saved_turn_id = turn_record.id
+                saved_created_at = turn_record.created_at.isoformat() + 'Z'
+            except Exception:
+                db.session.rollback()
+
+            # 同步最新的 SQLite 记忆、模型调用步数与已保存的 turn_id 到前端
             yield _sse_event({
                 'type': 'STATE_SNAPSHOT',
                 'snapshot': {
@@ -250,6 +377,8 @@ def chat_stream():
                     'status': turn_result.status,
                     'memory': turn_result.memory.to_dict() if turn_result.memory else None,
                     'cited_articles': turn_result.cited_articles,
+                    'turn_id': saved_turn_id,
+                    'created_at': saved_created_at,
                 },
             })
 
