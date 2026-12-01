@@ -1,3 +1,13 @@
+"""
+博客 Agent 工具集与安检网关（Tools + Schema Validation + Hybrid RAG）。
+
+本模块提供 4 个注册给大模型的工具：
+1. list_modules         ：列出站内全部专栏模块及文章篇数
+2. search_blog_articles ：核心搜索工具（Hybrid RAG = SQLite 关键词路 + 向量语义路 + RRF 融合排序）
+3. read_article         ：按 article_id 读取单篇文章前 2000 字正文（两阶段深读）
+4. remember_preference  ：将用户明确表达的默认检索偏好持久化到 SQLite
+"""
+
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -14,6 +24,7 @@ from app.models.category import Category
 
 
 def _define_tool(name: str, description: str, properties: dict[str, Any], required: list[str] | None = None) -> dict[str, Any]:
+    """统一构造标准 JSON Schema 工具声明（发送给 Gemini 前会自动移除 additionalProperties）"""
     return {
         'type': 'function',
         'function': {
@@ -68,14 +79,17 @@ TOOL_SPECS: list[dict[str, Any]] = [
 
 @dataclass
 class ToolContext:
+    """单轮对话期间传递给所有工具的共享上下文（类似前端请求上下文 + 事实账本）"""
     user_id: int
     question: str
     memory: BlogMemory
+    # facts 账本：记录本轮所有成功执行的工具结果（f1, f2...），供 publish_reply 做防幻觉校验与提取引用文章
     facts: dict[str, dict[str, Any]] = field(default_factory=dict)
     use_blog_context: bool = True
 
 
 def _module_of_article(art: Article, path_map: dict[int, str]) -> str:
+    """推断文章所属模块名：优先取 docs/blog/<模块名>/ 子目录，其次取文章分类名"""
     sp = path_map.get(art.id, '')
     if sp.startswith('docs/blog/'):
         parts = [p for p in sp[len('docs/blog/'):].split('/') if p]
@@ -85,6 +99,7 @@ def _module_of_article(art: Article, path_map: dict[int, str]) -> str:
 
 
 def _exec_list_modules() -> dict[str, Any]:
+    """统计全站各专栏模块的文章篇数，按篇数降序返回"""
     path_map = {r.article_id: r.source_path for r in ArticleSyncRecord.query.all()}
     counts: dict[str, int] = {}
     for art in Article.query.all():
@@ -95,7 +110,10 @@ def _exec_list_modules() -> dict[str, Any]:
 
 
 def _resolve_module_name(raw_scope: str) -> str:
-    """将用户/模型传入的模块名（如 'agent'）模糊对齐到站内真实模块名（如 'Agent 学习手册'）"""
+    """
+    模块名模糊对齐：
+    解决用户或模型传入简写（如 'agent'、'AI知识库'）与站内真实模块名（'Agent 学习手册'、'AI 知识库'）不一致的问题。
+    """
     scope = (raw_scope or '').strip()
     if not scope or scope.lower() in ('all', '全部', '全部模块'):
         return 'all'
@@ -104,11 +122,11 @@ def _resolve_module_name(raw_scope: str) -> str:
     names = [m['name'] for m in modules]
     low = scope.lower()
 
-    # 1. 精确匹配（忽略大小写）
+    # 1. 忽略大小写精确匹配
     for name in names:
         if name.lower() == low:
             return name
-    # 2. 包含匹配（如 'agent' -> 'Agent 学习手册'，或 'AI知识库' -> 'AI 知识库'）
+    # 2. 忽略空格做包含匹配（如 'agent' -> 'Agent 学习手册'）
     compact = re.sub(r'\s+', '', low)
     for name in names:
         name_low = name.lower()
@@ -119,10 +137,20 @@ def _resolve_module_name(raw_scope: str) -> str:
 
 
 def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict[str, Any]:
+    """
+    Hybrid RAG 混合检索核心实现（精读重点）：
+
+    阶段 0：按模块名缩小检索范围（同时生成 allowed_ids 给向量检索路做范围过滤）；
+    阶段 1（关键词路）：SQLite ILIKE 精确匹配，拿到准确的 total_matched 篇数与字面命中排序；
+    阶段 2（语义向量路）：调用 vector_search_chunks 算余弦相似度，捞出高分正文切片（未建索引或异常时自动降级）；
+    阶段 3（RRF 融合排序）：用倒数排名融合公式 1/(60+rank_kw) + 1/(60+rank_vec) 合并双路文章，
+           输出统一结构（含 mode、total_matched、高分切片 chunks、带 #article/ID 链接的文章列表）。
+    """
     path_map = {r.article_id: r.source_path for r in ArticleSyncRecord.query.all()}
     mod_clean = _resolve_module_name(module)
     safe_limit = max(1, min(30, int(limit or 15)))
 
+    # ===== 阶段 0：按模块缩小候选文章范围 =====
     q = Article.query
     allowed_ids: set[int] | None = None
     if mod_clean and mod_clean.lower() != 'all':
@@ -130,7 +158,7 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
         if cat:
             q = q.filter(Article.category_id == cat.id)
         else:
-            # 按同步路径子目录名兜底过滤
+            # 分类表没找到时，按 GitHub 同步路径子目录名兜底过滤
             matched_ids = [aid for aid, sp in path_map.items() if f'/{mod_clean}/' in f'/{sp}']
             if matched_ids:
                 q = q.filter(Article.id.in_(matched_ids))
@@ -147,9 +175,11 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
                     'chunks': [],
                     'articles': [],
                 }
+        # 记录允许检索的文章 ID 集合，透传给语义向量路做同范围过滤
         allowed_ids = {row[0] for row in q.with_entities(Article.id).all()}
 
-    # 1. 关键词精确检索路（保证准确计数 total_matched 与专有名词召回）
+    # ===== 阶段 1：关键词精确检索路（保证“一共有多少篇”准确计数 & 专有名词 100% 命中） =====
+    # 用正则切出长度 >= 2 的中英文词块，去重后最多取 5 个
     tokens = [t for t in re.findall(r'[\u4e00-\u9fff]{2,}|[A-Za-z0-9_+#.-]{2,}', query_text or '') if len(t) <= 32]
     tokens = list(dict.fromkeys(tokens))[:5]
 
@@ -163,6 +193,7 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
             conds.append(Article.title.ilike(like))
             conds.append(Article.content.ilike(like))
         filtered_q = q.filter(or_(*conds))
+        # 先 count() 拿全库准确命中篇数，再 limit 取展示列表
         total_matched = filtered_q.count()
         kw_articles = filtered_q.order_by(Article.updated_at.desc()).limit(safe_limit).all()
         keyword_matched = total_matched > 0
@@ -171,7 +202,7 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
         kw_articles = q.order_by(Article.updated_at.desc()).limit(safe_limit).all()
         keyword_matched = total_matched > 0
 
-    # 2. 向量语义检索路（Hybrid RAG）：仅在有查询文本且已建向量索引时启用，失败自动降级
+    # ===== 阶段 2：向量语义检索路（Hybrid RAG，失败时自动静默降级） =====
     vec_chunks_raw: list[dict[str, Any]] = []
     rag_error: str | None = None
     if (query_text or '').strip():
@@ -182,9 +213,11 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
                 top_k=8,
             )
         except Exception as exc:
+            # 向量路异常绝不阻断对话，记录提示后降级为纯关键词检索
             rag_error = str(exc)[:160]
 
-    # 3. RRF（倒数排名融合）合并双路结果
+    # ===== 阶段 3：RRF（Reciprocal Rank Fusion）双路融合排序 =====
+    # 先把两路涉及的文章对象汇总到 article_map，避免循环内 N+1 查库
     article_map: dict[int, Article] = {a.id: a for a in kw_articles}
     vec_article_ids = [c['article_id'] for c in vec_chunks_raw if c['article_id'] not in article_map]
     if vec_article_ids:
@@ -195,10 +228,12 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
     matched_by: dict[int, list[str]] = {}
     best_vec_score: dict[int, float] = {}
 
+    # 3.1 累加关键词路的倒数排名分：1 / (60 + rank)
     for rank, art in enumerate(kw_articles, 1):
         rrf_scores[art.id] = rrf_scores.get(art.id, 0.0) + 1.0 / (60 + rank)
         matched_by.setdefault(art.id, []).append('keyword')
 
+    # 3.2 累加向量语义路的倒数排名分（同一篇文章命中多个切片时，文章级排名只计最高分那次）
     seen_vec_art: set[int] = set()
     vec_rank = 0
     for ch in vec_chunks_raw:
@@ -217,6 +252,7 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
     mode = 'hybrid' if has_vector_hits else 'keyword_fallback'
     overall_matched = keyword_matched or has_vector_hits
 
+    # 3.3 按 RRF 融合分降序排列最终文章；若双路都没命中，兜底返回最新 3 篇供大模型了解博客主题
     if rrf_scores:
         ordered_ids = sorted(rrf_scores.keys(), key=lambda aid: (-rrf_scores[aid], -best_vec_score.get(aid, 0.0)))[:safe_limit]
         final_articles = [article_map[aid] for aid in ordered_ids if aid in article_map]
@@ -239,6 +275,7 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
             entry['score'] = best_vec_score[a.id]
         items.append(entry)
 
+    # 返回前 5 条高相关正文切片，让大模型直接读到文章后半段的技术细节，不必每篇都调 read_article
     chunks_out = []
     for ch in vec_chunks_raw[:5]:
         art = article_map.get(ch['article_id'])
@@ -272,6 +309,7 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
 
 
 def _exec_read_article(article_id: int) -> dict[str, Any]:
+    """第二阶段按需深读：读取单篇文章前 2000 字正文并附带 #article/ID 链接"""
     art = db.session.get(Article, article_id)
     if not art:
         raise ValueError(f'未找到 ID 为 {article_id} 的文章')
@@ -290,6 +328,11 @@ def _exec_read_article(article_id: int) -> dict[str, Any]:
 
 
 def _exec_remember_preference(scope: str, quote: str, ctx: ToolContext) -> dict[str, Any]:
+    """
+    保存用户的长期检索偏好到 SQLite（带意图安检 + 模块名对齐）：
+    - 仅在用户本轮原话确实包含记忆/偏好指令时才允许写入，防止模型擅自改写长期记忆；
+    - 自动将 'agent' 等简写对齐为站内真实模块名（如 'Agent 学习手册'）。
+    """
     scope_clean = (scope or '').strip()
     if not scope_clean:
         raise ValueError('scope 不能为空')
@@ -306,7 +349,12 @@ def _exec_remember_preference(scope: str, quote: str, ctx: ToolContext) -> dict[
 
 
 def run_tool(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
-    """工具参数白名单安检 + 执行 + 存入本轮 facts Map 并分配 ref 编号（f1, f2...）"""
+    """
+    工具执行总网关（白名单安检 + 参数提示 + 事实入账）：
+    1. 检查 use_blog_context 开关，关闭时拦截博客检索工具误调；
+    2. 按 TOOL_SPECS 做严格参数白名单校验，报错时附带合法参数列表提示，避免模型多轮盲猜；
+    3. 执行成功后把结果记入 ctx.facts（编号 f1, f2...），供 Harness 输出门控核对。
+    """
     try:
         if not ctx.use_blog_context and call.name != 'remember_preference':
             raise ValueError('本轮已关闭站内博客检索，请直接基于通用知识回答，无需调用博客检索工具')
@@ -335,6 +383,7 @@ def run_tool(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
         if call.name == 'list_modules':
             fact = _exec_list_modules()
         elif call.name == 'search_blog_articles':
+            # 未显式传 module 时，自动沿用 SQLite 中保存的用户默认偏好（否则查 all）
             default_scope = args.get('module')
             if not default_scope:
                 saved_pref = ctx.memory.read(ctx.user_id)

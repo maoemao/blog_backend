@@ -2072,15 +2072,37 @@
       const btn = $('chatRagReindexBtn');
       if (btn.disabled) return;
       btn.disabled = true;
-      btn.textContent = '⚡ 索引构建中...';
+
+      let totalIndexed = 0;
+      let totalFailed = 0;
+      let firstError = '';
       try {
-        const res = await apiFetch('/chat/rag/reindex', {
-          method: 'POST',
-          body: JSON.stringify({ force: false }),
-        });
-        updateChatRagStatus(res.rag);
-        const failTip = res.failed ? `，失败 ${res.failed} 篇` : '';
-        toast(`向量索引完成：新增/更新 ${res.indexed} 篇，跳过 ${res.skipped} 篇${failTip}`);
+        // 自动按每批 10 篇断点续建，避免一次性连打 80 篇触发 Gemini 429 限流或代理超时
+        for (let round = 1; round <= 15; round++) {
+          btn.textContent = `⚡ 索引中（第 ${round} 批）...`;
+          const res = await apiFetch('/chat/rag/reindex', {
+            method: 'POST',
+            body: JSON.stringify({ force: false, batch_limit: 10 }),
+          });
+          updateChatRagStatus(res.rag);
+          totalIndexed += res.indexed || 0;
+          totalFailed += res.failed || 0;
+          if (!firstError && Array.isArray(res.errors) && res.errors.length) {
+            firstError = `${res.errors[0].title}: ${res.errors[0].error}`;
+          }
+          // 若本批已无剩余未索引文章，或本批全部失败（如 Key 无效/彻底限流），则停止继续循环
+          if (!res.remaining_unindexed || (res.indexed === 0 && res.failed > 0)) {
+            break;
+          }
+          // 批次之间短暂喘息 1.2 秒，平滑避开每分钟 RPM 峰值
+          await new Promise(r => setTimeout(r, 1200));
+        }
+
+        if (totalFailed > 0) {
+          toast(`索引结束：成功 ${totalIndexed} 篇，失败 ${totalFailed} 篇。原因：${firstError.slice(0, 120)}`, 'err');
+        } else {
+          toast(`向量索引全部完成：本次新增/更新 ${totalIndexed} 篇`);
+        }
       } catch (err) {
         toast(`构建索引失败：${err.message}`, 'err');
       } finally {
