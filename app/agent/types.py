@@ -23,9 +23,10 @@ class ToolCall:
     id: str
     name: str
     arguments: dict[str, Any]
+    thought_signature: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        d: dict[str, Any] = {
             'id': self.id,
             'type': 'function',
             'function': {
@@ -33,6 +34,9 @@ class ToolCall:
                 'arguments': self.arguments,
             },
         }
+        if self.thought_signature:
+            d['thought_signature'] = self.thought_signature
+        return d
 
 
 @dataclass

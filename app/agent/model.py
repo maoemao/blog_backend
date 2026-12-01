@@ -84,12 +84,16 @@ def _to_gemini_payload(messages: list[dict[str, Any]], tool_specs: list[dict[str
                         args = json.loads(args)
                     except json.JSONDecodeError:
                         args = {}
-                parts.append({
+                fc_part: dict[str, Any] = {
                     'functionCall': {
                         'name': name,
                         'args': args if isinstance(args, dict) else {},
                     }
-                })
+                }
+                sig = tc.get('thought_signature') or tc.get('thoughtSignature')
+                if sig:
+                    fc_part['thoughtSignature'] = sig
+                parts.append(fc_part)
             if parts:
                 contents.append({'role': 'model', 'parts': parts})
         elif role == 'tool':
@@ -106,15 +110,21 @@ def _to_gemini_payload(messages: list[dict[str, Any]], tool_specs: list[dict[str
             else:
                 resp_obj = {'result': raw_content}
 
-            contents.append({
-                'role': 'user',
-                'parts': [{
-                    'functionResponse': {
-                        'name': tool_name,
-                        'response': resp_obj,
-                    }
-                }],
-            })
+            fr_part = {
+                'functionResponse': {
+                    'name': tool_name,
+                    'response': resp_obj,
+                }
+            }
+            if (
+                contents
+                and contents[-1].get('role') == 'user'
+                and contents[-1].get('parts')
+                and 'functionResponse' in contents[-1]['parts'][0]
+            ):
+                contents[-1]['parts'].append(fr_part)
+            else:
+                contents.append({'role': 'user', 'parts': [fr_part]})
 
     payload: dict[str, Any] = {
         'contents': contents,
@@ -172,16 +182,23 @@ class GeminiModel:
         parts = (candidates[0].get('content') or {}).get('parts') or []
         text_chunks: list[str] = []
         tool_calls: list[ToolCall] = []
+        pending_thought_sig: str | None = None
 
         for part in parts:
+            part_sig = part.get('thoughtSignature') or part.get('thought_signature')
             if part.get('thought'):
+                if part_sig:
+                    pending_thought_sig = str(part_sig)
                 continue
             if 'functionCall' in part:
                 fc = part['functionCall'] or {}
+                sig = str(part_sig) if part_sig else pending_thought_sig
+                pending_thought_sig = None
                 tool_calls.append(ToolCall(
                     id=f'call_{uuid.uuid4().hex[:8]}',
                     name=str(fc.get('name') or ''),
                     arguments=fc.get('args') if isinstance(fc.get('args'), dict) else {},
+                    thought_signature=sig,
                 ))
             elif part.get('text'):
                 text_chunks.append(str(part['text']))
