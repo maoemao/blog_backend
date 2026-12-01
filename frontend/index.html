@@ -613,6 +613,16 @@
               <div><strong style="color:var(--text);">RAG 向量索引：</strong><span id="chatRagText">读取中…</span></div>
               <button class="btn sm" type="button" id="chatRagReindexBtn">⚡ 构建向量索引</button>
             </div>
+            <div id="chatRagErrorBox" hidden style="margin-top:4px;padding:8px 10px;border-radius:8px;border:1px solid var(--danger);background:var(--danger-soft);color:var(--danger);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:4px;">
+                <strong>向量索引报错详情（可直接复制）</strong>
+                <span style="display:inline-flex;gap:6px;">
+                  <button class="btn sm" type="button" id="chatRagCopyErrBtn">复制报错</button>
+                  <button class="btn sm" type="button" id="chatRagCloseErrBtn">收起</button>
+                </span>
+              </div>
+              <pre id="chatRagErrorText" style="margin:0;max-height:140px;overflow:auto;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;user-select:text;"></pre>
+            </div>
           </div>
         </div>
         <aside class="chat-trace-col" id="chatTraceCol" hidden>
@@ -2067,15 +2077,40 @@
     $('chatUseHistory').addEventListener('change', e => {
       localStorage.setItem('blog_chat_use_history', e.target.checked ? '1' : '0');
     });
+    function showRagErrorBox(lines) {
+      const box = $('chatRagErrorBox');
+      const pre = $('chatRagErrorText');
+      if (!box || !pre) return;
+      if (!lines || !lines.length) {
+        box.hidden = true;
+        pre.textContent = '';
+        return;
+      }
+      pre.textContent = lines.join('\n');
+      box.hidden = false;
+    }
+    $('chatRagCopyErrBtn').addEventListener('click', async () => {
+      const text = $('chatRagErrorText').textContent || '';
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        toast('报错内容已复制到剪贴板');
+      } catch {
+        toast('请手动选中文本框内容复制', 'err');
+      }
+    });
+    $('chatRagCloseErrBtn').addEventListener('click', () => { $('chatRagErrorBox').hidden = true; });
+
     $('chatRagReindexBtn').addEventListener('click', async () => {
       if (!state.token) { toast('请先登录', 'err'); return; }
       const btn = $('chatRagReindexBtn');
       if (btn.disabled) return;
       btn.disabled = true;
+      showRagErrorBox([]);
 
       let totalIndexed = 0;
       let totalFailed = 0;
-      let firstError = '';
+      const errorLines = [];
       try {
         // 自动按每批 10 篇断点续建，避免一次性连打 80 篇触发 Gemini 429 限流或代理超时
         for (let round = 1; round <= 15; round++) {
@@ -2087,8 +2122,11 @@
           updateChatRagStatus(res.rag);
           totalIndexed += res.indexed || 0;
           totalFailed += res.failed || 0;
-          if (!firstError && Array.isArray(res.errors) && res.errors.length) {
-            firstError = `${res.errors[0].title}: ${res.errors[0].error}`;
+          if (Array.isArray(res.errors) && res.errors.length) {
+            res.errors.forEach(e => {
+              errorLines.push(`[第 ${round} 批 · #${e.article_id} ${e.title}] ${e.error}`);
+            });
+            showRagErrorBox(errorLines);
           }
           // 若本批已无剩余未索引文章，或本批全部失败（如 Key 无效/彻底限流），则停止继续循环
           if (!res.remaining_unindexed || (res.indexed === 0 && res.failed > 0)) {
@@ -2099,11 +2137,13 @@
         }
 
         if (totalFailed > 0) {
-          toast(`索引结束：成功 ${totalIndexed} 篇，失败 ${totalFailed} 篇。原因：${firstError.slice(0, 120)}`, 'err');
+          showRagErrorBox(errorLines.length ? errorLines : [`共有 ${totalFailed} 篇索引失败`]);
+          toast(`索引结束：成功 ${totalIndexed} 篇，失败 ${totalFailed} 篇（详见下方报错框）`, 'err');
         } else {
           toast(`向量索引全部完成：本次新增/更新 ${totalIndexed} 篇`);
         }
       } catch (err) {
+        showRagErrorBox([`请求异常：${err.message}`]);
         toast(`构建索引失败：${err.message}`, 'err');
       } finally {
         btn.disabled = false;
