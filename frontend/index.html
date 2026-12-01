@@ -607,8 +607,12 @@
             <button class="btn danger" type="button" id="chatStopBtn" style="display:none;">停止</button>
             <button class="btn primary" type="submit" id="chatSendBtn">发送</button>
           </form>
-          <div style="padding:8px 16px;border-top:1px solid var(--border);background:var(--bg);font-size:12px;color:var(--muted);">
-            <strong style="color:var(--text);">SQLite 中的偏好：</strong><span id="chatMemoryText">读取中…</span>
+          <div style="padding:8px 16px;border-top:1px solid var(--border);background:var(--bg);font-size:12px;color:var(--muted);display:flex;flex-direction:column;gap:5px;">
+            <div><strong style="color:var(--text);">SQLite 中的偏好：</strong><span id="chatMemoryText">读取中…</span></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div><strong style="color:var(--text);">RAG 向量索引：</strong><span id="chatRagText">读取中…</span></div>
+              <button class="btn sm" type="button" id="chatRagReindexBtn">⚡ 构建向量索引</button>
+            </div>
           </div>
         </div>
         <aside class="chat-trace-col" id="chatTraceCol" hidden>
@@ -1550,12 +1554,27 @@
       $('chatQuotaBadge').textContent = `今日剩余 ${q.remaining}/${q.limit}`;
     }
 
+    function updateChatRagStatus(rag) {
+      const el = $('chatRagText');
+      if (!el) return;
+      if (!rag) {
+        el.textContent = '未知';
+        return;
+      }
+      if (rag.total_chunks > 0) {
+        el.textContent = `已索引 ${rag.indexed_articles}/${rag.total_articles} 篇（${rag.total_chunks} 个切片 · ${rag.model}）`;
+      } else {
+        el.textContent = `未构建（当前 0/${rag.total_articles} 篇，点右侧按钮构建后开启语义检索）`;
+      }
+    }
+
     async function fetchChatQuota() {
       if (!state.token) return;
       try {
         const q = await apiFetch('/chat/quota');
         updateQuotaBadge(q);
         updateChatMemory(q.memory);
+        updateChatRagStatus(q.rag);
       } catch (err) {
         $('chatQuotaBadge').textContent = '额度获取失败';
       }
@@ -2047,6 +2066,27 @@
     $('chatShowEvents').addEventListener('change', syncTracePanelVisibility);
     $('chatUseHistory').addEventListener('change', e => {
       localStorage.setItem('blog_chat_use_history', e.target.checked ? '1' : '0');
+    });
+    $('chatRagReindexBtn').addEventListener('click', async () => {
+      if (!state.token) { toast('请先登录', 'err'); return; }
+      const btn = $('chatRagReindexBtn');
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = '⚡ 索引构建中...';
+      try {
+        const res = await apiFetch('/chat/rag/reindex', {
+          method: 'POST',
+          body: JSON.stringify({ force: false }),
+        });
+        updateChatRagStatus(res.rag);
+        const failTip = res.failed ? `，失败 ${res.failed} 篇` : '';
+        toast(`向量索引完成：新增/更新 ${res.indexed} 篇，跳过 ${res.skipped} 篇${failTip}`);
+      } catch (err) {
+        toast(`构建索引失败：${err.message}`, 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '⚡ 构建向量索引';
+      }
     });
     $('chatTurnSelect').addEventListener('change', e => {
       chatState.activeTurnIdx = Number(e.target.value);

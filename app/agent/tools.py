@@ -6,6 +6,7 @@ from sqlalchemy import or_
 
 from app import db
 from app.agent.memory import BlogMemory
+from app.agent.rag import vector_search_chunks
 from app.agent.types import ToolCall
 from app.models.article import Article, _extract_description
 from app.models.article_sync import ArticleSyncRecord
@@ -37,9 +38,9 @@ TOOL_SPECS: list[dict[str, Any]] = [
     ),
     _define_tool(
         'search_blog_articles',
-        '按关键词搜索站内博客文章，支持按模块名（module）过滤。返回准确命中总数 total_matched 以及命中文章的 id、title、module、url（#article/ID）和 description。',
+        '使用 Hybrid RAG（向量语义检索 + 关键词精确匹配）搜索站内博客，支持按模块名（module）过滤。返回检索模式 mode、关键词准确命中总数 total_matched、高相似度正文切片 chunks 及命中文章列表（均含 #article/ID 链接）。',
         {
-            'query': {'type': 'string', 'description': '搜索关键词（中文或英文），为空时返回该模块下最新文章'},
+            'query': {'type': 'string', 'description': '自然语言问题或关键词（中文或英文），为空时返回该模块下最新文章'},
             'module': {'type': 'string', 'description': '可选模块/分类名，例如 "博客搭建"、"AI聊天模块"、"Agent 学习手册"；省略或填 "all" 表示检索全部'},
             'limit': {'type': 'integer', 'description': '可选，最多返回多少篇文章详情，默认 15，最大 30'},
         },
@@ -123,6 +124,7 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
     safe_limit = max(1, min(30, int(limit or 15)))
 
     q = Article.query
+    allowed_ids: set[int] | None = None
     if mod_clean and mod_clean.lower() != 'all':
         cat = Category.query.filter_by(name=mod_clean).first()
         if cat:
@@ -135,19 +137,24 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
             else:
                 return {
                     'kind': 'articles',
+                    'mode': 'keyword_fallback',
                     'query': query_text,
                     'module': mod_clean,
                     'matched': False,
                     'total_matched': 0,
+                    'keyword_total_matched': 0,
                     'returned_count': 0,
+                    'chunks': [],
                     'articles': [],
                 }
+        allowed_ids = {row[0] for row in q.with_entities(Article.id).all()}
 
+    # 1. 关键词精确检索路（保证准确计数 total_matched 与专有名词召回）
     tokens = [t for t in re.findall(r'[\u4e00-\u9fff]{2,}|[A-Za-z0-9_+#.-]{2,}', query_text or '') if len(t) <= 32]
     tokens = list(dict.fromkeys(tokens))[:5]
 
-    articles = []
-    matched = False
+    kw_articles: list[Article] = []
+    keyword_matched = False
     total_matched = 0
     if tokens:
         conds = []
@@ -157,36 +164,111 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
             conds.append(Article.content.ilike(like))
         filtered_q = q.filter(or_(*conds))
         total_matched = filtered_q.count()
-        articles = filtered_q.order_by(Article.updated_at.desc()).limit(safe_limit).all()
-        matched = total_matched > 0
+        kw_articles = filtered_q.order_by(Article.updated_at.desc()).limit(safe_limit).all()
+        keyword_matched = total_matched > 0
     else:
         total_matched = q.count()
-        articles = q.order_by(Article.updated_at.desc()).limit(safe_limit).all()
-        matched = total_matched > 0
+        kw_articles = q.order_by(Article.updated_at.desc()).limit(safe_limit).all()
+        keyword_matched = total_matched > 0
 
-    if not articles:
-        articles = q.order_by(Article.updated_at.desc()).limit(3).all()
+    # 2. 向量语义检索路（Hybrid RAG）：仅在有查询文本且已建向量索引时启用，失败自动降级
+    vec_chunks_raw: list[dict[str, Any]] = []
+    rag_error: str | None = None
+    if (query_text or '').strip():
+        try:
+            vec_chunks_raw = vector_search_chunks(
+                query_text=query_text,
+                allowed_article_ids=allowed_ids,
+                top_k=8,
+            )
+        except Exception as exc:
+            rag_error = str(exc)[:160]
 
-    items = [
-        {
+    # 3. RRF（倒数排名融合）合并双路结果
+    article_map: dict[int, Article] = {a.id: a for a in kw_articles}
+    vec_article_ids = [c['article_id'] for c in vec_chunks_raw if c['article_id'] not in article_map]
+    if vec_article_ids:
+        for art in Article.query.filter(Article.id.in_(set(vec_article_ids))).all():
+            article_map[art.id] = art
+
+    rrf_scores: dict[int, float] = {}
+    matched_by: dict[int, list[str]] = {}
+    best_vec_score: dict[int, float] = {}
+
+    for rank, art in enumerate(kw_articles, 1):
+        rrf_scores[art.id] = rrf_scores.get(art.id, 0.0) + 1.0 / (60 + rank)
+        matched_by.setdefault(art.id, []).append('keyword')
+
+    seen_vec_art: set[int] = set()
+    vec_rank = 0
+    for ch in vec_chunks_raw:
+        aid = ch['article_id']
+        if aid not in article_map:
+            continue
+        if aid not in best_vec_score or ch['score'] > best_vec_score[aid]:
+            best_vec_score[aid] = ch['score']
+        if aid not in seen_vec_art:
+            seen_vec_art.add(aid)
+            vec_rank += 1
+            rrf_scores[aid] = rrf_scores.get(aid, 0.0) + 1.0 / (60 + vec_rank)
+            matched_by.setdefault(aid, []).append('vector')
+
+    has_vector_hits = bool(seen_vec_art)
+    mode = 'hybrid' if has_vector_hits else 'keyword_fallback'
+    overall_matched = keyword_matched or has_vector_hits
+
+    if rrf_scores:
+        ordered_ids = sorted(rrf_scores.keys(), key=lambda aid: (-rrf_scores[aid], -best_vec_score.get(aid, 0.0)))[:safe_limit]
+        final_articles = [article_map[aid] for aid in ordered_ids if aid in article_map]
+    else:
+        final_articles = q.order_by(Article.updated_at.desc()).limit(3).all()
+
+    items = []
+    for a in final_articles:
+        entry: dict[str, Any] = {
             'id': a.id,
             'title': a.title,
             'module': _module_of_article(a, path_map),
             'url': f'#article/{a.id}',
             'description': _extract_description(a.content),
-            'matched': matched,
+            'matched': overall_matched and (a.id in matched_by),
         }
-        for a in articles
-    ]
-    return {
+        if a.id in matched_by:
+            entry['matched_by'] = matched_by[a.id]
+        if a.id in best_vec_score:
+            entry['score'] = best_vec_score[a.id]
+        items.append(entry)
+
+    chunks_out = []
+    for ch in vec_chunks_raw[:5]:
+        art = article_map.get(ch['article_id'])
+        if not art:
+            continue
+        chunks_out.append({
+            'article_id': art.id,
+            'title': art.title,
+            'module': _module_of_article(art, path_map),
+            'heading': ch['heading'],
+            'url': f'#article/{art.id}',
+            'score': ch['score'],
+            'snippet': ch['snippet'],
+        })
+
+    result: dict[str, Any] = {
         'kind': 'articles',
+        'mode': mode,
         'query': query_text,
         'module': mod_clean or 'all',
-        'matched': matched,
-        'total_matched': total_matched,
+        'matched': overall_matched,
+        'total_matched': total_matched if keyword_matched else len(seen_vec_art),
+        'keyword_total_matched': total_matched,
         'returned_count': len(items),
+        'chunks': chunks_out,
         'articles': items,
     }
+    if rag_error:
+        result['rag_note'] = f'向量检索已自动降级为关键词检索：{rag_error}'
+    return result
 
 
 def _exec_read_article(article_id: int) -> dict[str, Any]:

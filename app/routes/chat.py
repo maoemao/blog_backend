@@ -10,6 +10,7 @@ from app import db
 from app.agent.graph import iter_turn
 from app.agent.memory import BlogMemory
 from app.agent.model import GeminiModel
+from app.agent.rag import get_rag_stats, reindex_all_articles
 from app.models.chat_turn import ChatTurn
 from app.models.chat_usage import ChatUsage
 from app.utils.auth import get_current_user, jwt_required
@@ -103,7 +104,63 @@ def get_chat_quota():
         'configured': bool(_get_gemini_api_key()),
         'model': _get_gemini_model(),
         'memory': pref.to_dict() if pref else None,
+        'rag': get_rag_stats(),
     }), 200
+
+
+@chat_bp.route('/chat/rag/status', methods=['GET'])
+@jwt_required
+def get_chat_rag_status():
+    """
+    查询站内博客 RAG 向量索引覆盖率与切片统计
+    ---
+    tags:
+      - AI 助手
+    security:
+      - Bearer: []
+    responses:
+      200:
+        description: 返回已索引文章数、总文章数与切片总数
+    """
+    return jsonify(get_rag_stats()), 200
+
+
+@chat_bp.route('/chat/rag/reindex', methods=['POST'])
+@jwt_required
+def trigger_chat_rag_reindex():
+    """
+    触发站内博客 RAG 向量索引构建（默认增量，传 force=true 可全量重建）
+    ---
+    tags:
+      - AI 助手
+    security:
+      - Bearer: []
+    responses:
+      200:
+        description: 返回本次建索引统计结果
+      503:
+        description: 尚未配置 GEMINI_API_KEY
+    """
+    user = get_current_user()
+    api_key = _get_gemini_api_key()
+    if not api_key:
+        return jsonify({'error': 'Service Unavailable', 'message': '服务端尚未配置 GEMINI_API_KEY，无法构建向量索引'}), 503
+
+    data = request.get_json(silent=True) or {}
+    force = bool(data.get('force', False))
+    t0 = time.time()
+    report = reindex_all_articles(api_key=api_key, force=force)
+    duration_ms = round((time.time() - t0) * 1000, 1)
+    stats = get_rag_stats()
+
+    log_event(
+        category='api',
+        event='RAG_REINDEX',
+        request_id=get_request_id() or '-',
+        message=f'RAG 向量索引完成（{duration_ms}ms）：新增/更新 {report["indexed"]} 篇，跳过 {report["skipped"]} 篇，失败 {report["failed"]} 篇，总切片 {stats["total_chunks"]}',
+        meta={'user': user.username, 'force': force, 'duration_ms': duration_ms, **report},
+    )
+    return jsonify({**report, 'duration_ms': duration_ms, 'rag': stats}), 200
 
 
 @chat_bp.route('/chat/history', methods=['GET'])
