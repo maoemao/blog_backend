@@ -159,3 +159,37 @@ def test_chat_daily_limit_50_enforced(client, auth_headers, app):
     data = resp.get_json()
     assert data['quota']['used'] == 50
     assert data['quota']['remaining'] == 0
+
+
+def test_gemini_payload_preserves_thought_signature():
+    from app.agent.model import _to_gemini_payload
+
+    reply = AssistantReply(
+        content=None,
+        tool_calls=[
+            ToolCall(
+                id='call_sig_1',
+                name='search_blog_articles',
+                arguments={'query': 'Flask'},
+                thought_signature='sig_abc123_xyz',
+            )
+        ],
+    )
+    messages = [
+        {'role': 'user', 'content': '查一下 Flask 相关文章'},
+        reply.to_dict(),
+        {
+            'role': 'tool',
+            'tool_call_id': 'call_sig_1',
+            'name': 'search_blog_articles',
+            'content': json.dumps({'ok': True, 'articles': []}),
+        },
+    ]
+
+    payload = _to_gemini_payload(messages, [])
+    model_turn = payload['contents'][1]
+    assert model_turn['role'] == 'model'
+    fc_part = model_turn['parts'][0]
+    assert fc_part['functionCall']['name'] == 'search_blog_articles'
+    assert fc_part['thoughtSignature'] == 'sig_abc123_xyz'
+
