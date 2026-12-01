@@ -40,9 +40,9 @@ TOOL_SPECS: list[dict[str, Any]] = [
         '按关键词搜索站内博客文章，支持按模块名（module）过滤。返回命中文章的 id、title、module 和 description。',
         {
             'query': {'type': 'string', 'description': '搜索关键词（中文或英文），为空时返回该模块下最新文章'},
-            'module': {'type': 'string', 'description': '可选模块/分类名，例如 "博客搭建"、"AI聊天模块"、"Agent 学习手册"；查全部填 "all"'},
+            'module': {'type': 'string', 'description': '可选模块/分类名，例如 "博客搭建"、"AI聊天模块"、"Agent 学习手册"；省略或填 "all" 表示检索全部'},
         },
-        required=['query', 'module'],
+        required=['query'],
     ),
     _define_tool(
         'read_article',
@@ -92,9 +92,33 @@ def _exec_list_modules() -> dict[str, Any]:
     return {'kind': 'modules', 'modules': modules, 'total_modules': len(modules)}
 
 
+def _resolve_module_name(raw_scope: str) -> str:
+    """将用户/模型传入的模块名（如 'agent'）模糊对齐到站内真实模块名（如 'Agent 学习手册'）"""
+    scope = (raw_scope or '').strip()
+    if not scope or scope.lower() in ('all', '全部', '全部模块'):
+        return 'all'
+
+    modules = _exec_list_modules()['modules']
+    names = [m['name'] for m in modules]
+    low = scope.lower()
+
+    # 1. 精确匹配（忽略大小写）
+    for name in names:
+        if name.lower() == low:
+            return name
+    # 2. 包含匹配（如 'agent' -> 'Agent 学习手册'，或 'AI知识库' -> 'AI 知识库'）
+    compact = re.sub(r'\s+', '', low)
+    for name in names:
+        name_low = name.lower()
+        name_compact = re.sub(r'\s+', '', name_low)
+        if low in name_low or compact in name_compact or name_compact in compact:
+            return name
+    return scope
+
+
 def _exec_search_articles(query_text: str, module: str, limit: int = 5) -> dict[str, Any]:
     path_map = {r.article_id: r.source_path for r in ArticleSyncRecord.query.all()}
-    mod_clean = (module or 'all').strip()
+    mod_clean = _resolve_module_name(module)
 
     q = Article.query
     if mod_clean and mod_clean.lower() != 'all':
@@ -166,15 +190,24 @@ def _exec_remember_preference(scope: str, quote: str, ctx: ToolContext) -> dict[
     scope_clean = (scope or '').strip()
     if not scope_clean:
         raise ValueError('scope 不能为空')
-    if not re.search(r'(以后|今后|默认|只看|只查)', ctx.question or ''):
-        raise ValueError('仅在用户明确提出修改长期默认偏好时才可保存（如“以后默认只看 AI 知识库”）')
-    pref = ctx.memory.save(ctx.user_id, scope_clean, ctx.question)
-    return {'kind': 'preference', 'preference': pref.to_dict()}
+    if not re.search(r'(以后|今后|默认|只看|只查|记住|记下|保存|偏好|设为)', ctx.question or ''):
+        raise ValueError('仅在用户明确提出修改长期默认偏好时才可保存（如“记住我的偏好”或“以后默认只看 AI 知识库”）')
+    resolved_scope = _resolve_module_name(scope_clean)
+    pref = ctx.memory.save(ctx.user_id, resolved_scope, ctx.question)
+    return {
+        'kind': 'preference',
+        'requested_scope': scope_clean,
+        'resolved_scope': resolved_scope,
+        'preference': pref.to_dict(),
+    }
 
 
 def run_tool(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
     """工具参数白名单安检 + 执行 + 存入本轮 facts Map 并分配 ref 编号（f1, f2...）"""
     try:
+        if not ctx.use_blog_context and call.name != 'remember_preference':
+            raise ValueError('本轮已关闭站内博客检索，请直接基于通用知识回答，无需调用博客检索工具')
+
         spec = next((t for t in TOOL_SPECS if t['function']['name'] == call.name), None)
         if not spec:
             raise ValueError(f'工具未注册: {call.name}')
@@ -187,15 +220,23 @@ def run_tool(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
         required_keys = set(spec['function']['parameters'].get('required', []))
         extra = set(args.keys()) - allowed_keys
         missing = required_keys - set(args.keys())
+        schema_hint = ', '.join(
+            f'{k}(必填)' if k in required_keys else f'{k}(可选)'
+            for k in sorted(allowed_keys)
+        ) or '无参数'
         if extra:
-            raise ValueError(f'不允许的额外参数: {", ".join(sorted(extra))}')
+            raise ValueError(f'不允许的额外参数: {", ".join(sorted(extra))}（合法参数: {schema_hint}）')
         if missing:
-            raise ValueError(f'缺少必填参数: {", ".join(sorted(missing))}')
+            raise ValueError(f'缺少必填参数: {", ".join(sorted(missing))}（合法参数: {schema_hint}）')
 
         if call.name == 'list_modules':
             fact = _exec_list_modules()
         elif call.name == 'search_blog_articles':
-            fact = _exec_search_articles(str(args.get('query', '')), str(args.get('module', 'all')))
+            default_scope = args.get('module')
+            if not default_scope:
+                saved_pref = ctx.memory.read(ctx.user_id)
+                default_scope = saved_pref.scope if saved_pref else 'all'
+            fact = _exec_search_articles(str(args.get('query', '')), str(default_scope))
         elif call.name == 'read_article':
             fact = _exec_read_article(int(args['article_id']))
         elif call.name == 'remember_preference':
