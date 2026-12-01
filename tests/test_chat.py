@@ -372,4 +372,114 @@ def test_chat_include_history_toggle(client, auth_headers, app, monkeypatch):
     assert seen_inputs[-1] == history_payload
 
 
+def test_remember_preference_accepts_jizhu_and_resolves_module_name(client, auth_headers, app, monkeypatch):
+    from app.models.category import Category
+
+    app.config['GEMINI_API_KEY'] = 'test-key'
+    user = User.query.first()
+    cat = Category(name='Agent 学习手册', slug='agent-handbook')
+    db.session.add(cat)
+    db.session.flush()
+    db.session.add(Article(title='Agent 基础架构', content='介绍 Harness 架构。', author_id=user.id, category_id=cat.id))
+    db.session.commit()
+
+    class PrefModel:
+        def __init__(self):
+            self.calls = 0
+
+        def next(self, messages, tool_specs):
+            self.calls += 1
+            if self.calls == 1:
+                return AssistantReply(
+                    content=None,
+                    tool_calls=[
+                        ToolCall(
+                            id='call_pref_agent',
+                            name='remember_preference',
+                            arguments={'scope': 'agent', 'quote': '我正在学习agent相关的知识'},
+                        )
+                    ],
+                )
+            return AssistantReply(content='没问题，我已经记住了！后续会优先为你检索「Agent 学习手册」。')
+
+    monkeypatch.setattr(chat_routes, '_create_model', lambda api_key, model_name: PrefModel())
+    resp = client.post(
+        '/api/chat',
+        headers=auth_headers,
+        json={'message': '记住我的偏好，我正在学习agent相关的知识', 'use_blog_context': False},
+    )
+    assert resp.status_code == 200
+    _ = resp.data
+
+    quota = client.get('/api/chat/quota', headers=auth_headers).get_json()
+    assert quota['memory'] is not None
+    assert quota['memory']['scope'] == 'Agent 学习手册'
+
+
+def test_publish_reply_blocks_fake_preference_save_and_rewrites(client, auth_headers, app, monkeypatch):
+    app.config['GEMINI_API_KEY'] = 'test-key'
+
+    class LyingThenHonestModel:
+        def __init__(self):
+            self.calls = 0
+
+        def next(self, messages, tool_specs):
+            self.calls += 1
+            if self.calls == 1:
+                # 用户并未要求保存偏好，但模型擅自尝试保存并失败
+                return AssistantReply(
+                    content=None,
+                    tool_calls=[
+                        ToolCall(
+                            id='call_bad_pref',
+                            name='remember_preference',
+                            arguments={'scope': 'agent', 'quote': '我随便问问'},
+                        )
+                    ],
+                )
+            if self.calls == 2:
+                # 工具失败了，模型却撒谎说已记住 -> 应被 Harness publish_reply 拦截
+                return AssistantReply(content='没问题，我已经记住了！')
+            # 收到发布校验反馈后如实改写
+            return AssistantReply(content='本轮未能保存偏好，如需长期设置请明确告诉我“记住我的偏好”。')
+
+    monkeypatch.setattr(chat_routes, '_create_model', lambda api_key, model_name: LyingThenHonestModel())
+    resp = client.post('/api/chat', headers=auth_headers, json={'message': '我随便问问 Agent 是什么'})
+    assert resp.status_code == 200
+    events = _parse_sse_events(resp.data)
+    publish_titles = [e['step']['title'] for e in events if e['type'] == 'TRACE_STEP' and e['step']['node'] == 'publish']
+    assert '回复被拒，触发改写' in publish_titles
+    assert '回复通过校验' in publish_titles
+
+    final_text = ''.join(e['delta'] for e in events if e['type'] == 'TEXT_MESSAGE_CONTENT')
+    assert '未能保存偏好' in final_text
+
+
+def test_no_blog_context_prompt_and_optional_module_search(app, auth_headers):
+    from app.agent.memory import BlogMemory
+    from app.agent.prompt import initial_messages
+    from app.agent.tools import ToolContext, run_tool
+
+    msgs_no_blog = initial_messages('什么是 harness', preference=None, use_blog_context=False)
+    assert '不要调用' in msgs_no_blog[0]['content']
+
+    user = User.query.first()
+    db.session.add(Article(title='Harness 实战', content='Harness 负责护栏与执行预算。', author_id=user.id))
+    db.session.commit()
+
+    # 关闭博客检索时，调用 search_blog_articles 应被明确拦截
+    ctx_off = ToolContext(user_id=user.id, question='什么是 harness', memory=BlogMemory(), use_blog_context=False)
+    res_off = run_tool(ToolCall(id='c1', name='search_blog_articles', arguments={'query': 'Harness'}), ctx_off)
+    assert res_off['ok'] is False
+    assert '关闭站内博客检索' in res_off['error']
+
+    # 开启博客检索时，不传 module 也可正常检索
+    ctx_on = ToolContext(user_id=user.id, question='什么是 harness', memory=BlogMemory(), use_blog_context=True)
+    res_on = run_tool(ToolCall(id='c2', name='search_blog_articles', arguments={'query': 'Harness'}), ctx_on)
+    assert res_on['ok'] is True
+    assert any(a['title'] == 'Harness 实战' for a in res_on['articles'])
+
+
+
+
 

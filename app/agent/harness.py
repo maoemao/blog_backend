@@ -1,12 +1,19 @@
 import json
+import re
 from typing import Any, Callable
 
 from app.agent.tools import ToolContext, run_tool
 from app.agent.types import AssistantReply, TraceStep
 
 # 单轮对话允许调用大模型的最大次数（步数预算硬上限）
-MAX_MODEL_STEPS = 5
+MAX_MODEL_STEPS = 6
 MAX_TOOLS_PER_STEP = 4
+
+# 用于拦截“工具未成功保存偏好，但模型回复却声称已记住”的虚报校验
+_CLAIM_SAVED_PREF_RE = re.compile(
+    r'(已(?:经)?(?:为你|帮你)?(?:记住|保存|记录|设置|更新)(?:了)?(?:你的)?(?:偏好|默认)?|没问题[，,！! ]*我已(?:经)?记住)'
+)
+_NEGATED_SAVED_RE = re.compile(r'(未(?:能)?(?:成功)?(?:记住|保存|写入)|没有(?:成功)?(?:记住|保存|写入)|保存失败)')
 
 
 def return_tool_results(
@@ -50,11 +57,19 @@ def publish_reply(content: str | None, facts: dict[str, dict[str, Any]]) -> dict
     """
     发布校验门控（Output Guardrail）：
     - 拦截空白/过短无效回复，触发 graph 改写一次
+    - 拦截“工具未成功保存偏好，但回复声称已记住/已保存”的虚报幻觉
     - 汇总本轮工具查到的站内参考文章列表，返回给前端展示
     """
     answer = (content or '').strip()
     if not answer:
         raise ValueError('回复内容为空，请结合本轮查到的信息给出清晰回答')
+
+    saved_pref_ok = any(fact.get('kind') == 'preference' for fact in facts.values())
+    if not saved_pref_ok and _CLAIM_SAVED_PREF_RE.search(answer) and not _NEGATED_SAVED_RE.search(answer):
+        raise ValueError(
+            '本轮并未成功写入偏好到 SQLite（remember_preference 未调用或执行失败），'
+            '请勿声称“已记住/已保存”，应如实说明未保存的原因并引导用户重试。'
+        )
 
     cited: list[dict[str, Any]] = []
     seen_ids: set[int] = set()

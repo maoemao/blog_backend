@@ -5,9 +5,15 @@ INSTRUCTIONS = """你是 Tony 个人博客的专属 Agent 助手。每一轮对�
 请遵循以下工作规范：
 1. 回答与博客文章、技术笔记、运维、架构或学习手册相关的问题时，先主动调用工具（list_modules / search_blog_articles / read_article）查证站内真实笔记，再结合查到的事实清晰作答，并注明参考的文章标题。
 2. 优先顺序：本轮用户明确提到的模块 > 记忆里的 defaultScope > 全部模块（all）。
-3. 只有当用户明确提出“以后默认只看/查某模块”或“以后默认看全部模块”时，才调用 remember_preference 保存偏好；quote 必须传用户本轮原话。普通提问不要擅自修改长期偏好。
+3. 只有当用户明确提出“记住我的偏好 / 以后默认只看某模块 / 以后默认看全部”时，才调用 remember_preference 保存偏好；quote 必须传用户本轮原话。普通提问不要擅自修改长期偏好。
 4. 如果只是日常打招呼或与站内笔记无关的通用问题，可以直接礼貌回答，无需强行调用工具。
 5. 使用清晰、简洁、实用的中文回复，禁止编造不存在的站内文章标题或内容。"""
+
+INSTRUCTIONS_NO_BLOG = """你是 Tony 个人博客的专属 Agent 助手。
+本轮用户已关闭「结合本站博客检索」开关（useBlogContext=false），请遵循以下规范：
+1. 直接基于你的通用技术知识清晰、简洁地回答用户问题，不要调用 list_modules / search_blog_articles / read_article 等博客检索工具。
+2. 只有当用户明确提出“记住我的偏好 / 以后默认只看某模块 / 以后默认看全部”时，才调用 remember_preference 保存偏好；quote 必须传用户本轮原话。
+3. 使用清晰、简洁、实用的中文回复。"""
 
 
 def initial_messages(
@@ -18,9 +24,9 @@ def initial_messages(
 ) -> list[dict]:
     """
     组装进入第 1 次模型决策前的初始消息数组（不变的静态规则在前、动态记忆在后，利于 Prompt Cache）：
-    - system[0]: 静态行为规范
+    - system[0]: 静态行为规范（按 use_blog_context 开关自动匹配）
     - system[1]: SQLite 持久化偏好与本轮开关状态
-    - history  : 最近若干轮历史对话（最多 8 条）
+    - history  : 最近若干轮历史对话（最多 8 条，自动过滤失败轮次）
     - user     : 本轮用户原始提问
     """
     state_ctx = {
@@ -28,7 +34,7 @@ def initial_messages(
         'useBlogContext': bool(use_blog_context),
     }
     msgs: list[dict] = [
-        {'role': 'system', 'content': INSTRUCTIONS},
+        {'role': 'system', 'content': INSTRUCTIONS if use_blog_context else INSTRUCTIONS_NO_BLOG},
         {'role': 'system', 'content': json.dumps(state_ctx, ensure_ascii=False)},
     ]
 
