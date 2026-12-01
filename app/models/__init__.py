@@ -5,5 +5,6 @@ from app.models.tag import Tag
 from app.models.comment import Comment
 from app.models.chat_usage import ChatUsage
 from app.models.article_sync import ArticleSyncRecord
+from app.agent.memory import AgentPreference
 
-__all__ = ['User', 'Article', 'Category', 'Tag', 'Comment', 'ChatUsage', 'ArticleSyncRecord', 'article_tags']
+__all__ = ['User', 'Article', 'Category', 'Tag', 'Comment', 'ChatUsage', 'ArticleSyncRecord', 'AgentPreference', 'article_tags']

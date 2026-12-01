@@ -1,8 +1,9 @@
 import json
-import pytest
 from app import db
+from app.agent.types import AssistantReply, ToolCall
 from app.models.article import Article
 from app.models.chat_usage import ChatUsage
+from app.models.user import User
 from app.routes import chat as chat_routes
 
 
@@ -38,17 +39,14 @@ def test_chat_quota_endpoint(client, auth_headers, app):
     assert data['used'] == 0
     assert data['remaining'] == 50
     assert data['configured'] is True
+    assert data['memory'] is None
 
 
-from app.models.user import User
-
-
-def test_chat_agui_sse_stream_and_blog_rag(client, auth_headers, app, monkeypatch):
+def test_chat_agent_graph_trace_and_blog_tool(client, auth_headers, app, monkeypatch):
     app.config['GEMINI_API_KEY'] = 'test-key'
     app.config['CHAT_DAILY_LIMIT'] = 50
 
     user = User.query.first()
-    # 插入一篇博客文章供站内检索工具命中
     art = Article(
         title='Nginx SSE 调优实战',
         content='在 Nginx 中配置 proxy_buffering off 可以让 SSE 流式输出不卡顿。',
@@ -57,13 +55,26 @@ def test_chat_agui_sse_stream_and_blog_rag(client, auth_headers, app, monkeypatc
     db.session.add(art)
     db.session.commit()
 
-    def fake_stream_gemini(api_key, model, payload):
-        assert api_key == 'test-key'
-        assert 'Nginx SSE 调优实战' in payload['systemInstruction']['parts'][0]['text']
-        yield '关闭 '
-        yield 'proxy_buffering 即可。'
+    class FakeModel:
+        def __init__(self):
+            self.calls = 0
 
-    monkeypatch.setattr(chat_routes, 'stream_gemini_sse', fake_stream_gemini)
+        def next(self, messages, tool_specs):
+            self.calls += 1
+            if self.calls == 1:
+                return AssistantReply(
+                    content=None,
+                    tool_calls=[
+                        ToolCall(
+                            id='call_search_1',
+                            name='search_blog_articles',
+                            arguments={'query': 'Nginx SSE', 'module': 'all'},
+                        )
+                    ],
+                )
+            return AssistantReply(content='参考《Nginx SSE 调优实战》，关闭 proxy_buffering 即可。')
+
+    monkeypatch.setattr(chat_routes, '_create_model', lambda api_key, model_name: FakeModel())
 
     resp = client.post(
         '/api/chat',
@@ -76,22 +87,62 @@ def test_chat_agui_sse_stream_and_blog_rag(client, auth_headers, app, monkeypatc
 
     events = _parse_sse_events(resp.data)
     types = [e['type'] for e in events]
-
     assert types[0] == 'RUN_STARTED'
-    assert 'STATE_SNAPSHOT' in types
-    assert 'TOOL_CALL_START' in types
-    assert 'TOOL_CALL_RESULT' in types
-    assert 'TEXT_MESSAGE_START' in types
+    assert 'TRACE_STEP' in types
     assert 'TEXT_MESSAGE_CONTENT' in types
-    assert 'TEXT_MESSAGE_END' in types
     assert types[-1] == 'RUN_FINISHED'
 
-    content = ''.join(e['delta'] for e in events if e['type'] == 'TEXT_MESSAGE_CONTENT')
-    assert content == '关闭 proxy_buffering 即可。'
+    trace_nodes = [e['step']['node'] for e in events if e['type'] == 'TRACE_STEP']
+    assert trace_nodes == ['memory', 'model', 'tools', 'model', 'publish', 'done']
 
-    snapshot = next(e['snapshot'] for e in events if e['type'] == 'STATE_SNAPSHOT')
-    assert snapshot['quota']['used'] == 1
-    assert snapshot['quota']['remaining'] == 49
+    content = ''.join(e['delta'] for e in events if e['type'] == 'TEXT_MESSAGE_CONTENT')
+    assert 'proxy_buffering' in content
+
+    snapshots = [e['snapshot'] for e in events if e['type'] == 'STATE_SNAPSHOT']
+    final_snap = snapshots[-1]
+    assert final_snap['steps'] == 2
+    assert final_snap['quota']['used'] == 1
+    assert final_snap['quota']['remaining'] == 49
+    assert any(a['title'] == 'Nginx SSE 调优实战' for a in final_snap['cited_articles'])
+
+
+def test_chat_agent_remembers_sqlite_preference(client, auth_headers, app, monkeypatch):
+    app.config['GEMINI_API_KEY'] = 'test-key'
+
+    class FakePrefModel:
+        def __init__(self):
+            self.calls = 0
+
+        def next(self, messages, tool_specs):
+            self.calls += 1
+            if self.calls == 1:
+                return AssistantReply(
+                    content=None,
+                    tool_calls=[
+                        ToolCall(
+                            id='call_pref_1',
+                            name='remember_preference',
+                            arguments={'scope': 'AI 知识库', 'quote': '以后默认只看 AI 知识库'},
+                        )
+                    ],
+                )
+            return AssistantReply(content='已记住，以后默认检索「AI 知识库」模块。')
+
+    monkeypatch.setattr(chat_routes, '_create_model', lambda api_key, model_name: FakePrefModel())
+
+    resp = client.post(
+        '/api/chat',
+        headers=auth_headers,
+        json={'message': '以后默认只看 AI 知识库'},
+    )
+    assert resp.status_code == 200
+    _ = resp.data
+
+    quota_resp = client.get('/api/chat/quota', headers=auth_headers)
+    assert quota_resp.status_code == 200
+    mem = quota_resp.get_json()['memory']
+    assert mem is not None
+    assert mem['scope'] == 'AI 知识库'
 
 
 def test_chat_daily_limit_50_enforced(client, auth_headers, app):
@@ -99,7 +150,6 @@ def test_chat_daily_limit_50_enforced(client, auth_headers, app):
     app.config['CHAT_DAILY_LIMIT'] = 50
 
     user = User.query.first()
-    # 模拟今天已经用了 50 次
     usage = ChatUsage(user_id=user.id, usage_date=chat_routes._today_str(), count=50)
     db.session.add(usage)
     db.session.commit()

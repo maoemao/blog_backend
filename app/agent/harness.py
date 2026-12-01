@@ -1,0 +1,83 @@
+import json
+from typing import Any, Callable
+
+from app.agent.tools import ToolContext, run_tool
+from app.agent.types import AssistantReply, TraceStep
+
+# 单轮对话允许调用大模型的最大次数（步数预算硬上限）
+MAX_MODEL_STEPS = 5
+MAX_TOOLS_PER_STEP = 4
+
+
+def return_tool_results(
+    reply: AssistantReply,
+    ctx: ToolContext,
+    messages: list[dict[str, Any]],
+    trace: list[TraceStep],
+    on_trace: Callable[[TraceStep], None] | None = None,
+):
+    """批量执行本步模型请求的 tool_calls，将结果包装为 role='tool' 回填进 messages 并写入 trace"""
+    calls = reply.tool_calls or []
+    ids = {c.id for c in calls}
+    if len(calls) > MAX_TOOLS_PER_STEP or len(ids) != len(calls):
+        raise ValueError('单步工具请求过多或 ID 重复')
+
+    for call in calls:
+        result = run_tool(call, ctx)
+        tool_msg = {
+            'role': 'tool',
+            'tool_call_id': call.id,
+            'name': call.name,
+            'content': json.dumps(result, ensure_ascii=False),
+        }
+        messages.append(tool_msg)
+
+        step = TraceStep(
+            node='tools',
+            title=call.name,
+            detail={
+                'request': call.to_dict(),
+                'result': result,
+                'message': tool_msg,
+            },
+        )
+        trace.append(step)
+        if on_trace:
+            on_trace(step)
+
+
+def publish_reply(content: str | None, facts: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """
+    发布校验门控（Output Guardrail）：
+    - 拦截空白/过短无效回复，触发 graph 改写一次
+    - 汇总本轮工具查到的站内参考文章列表，返回给前端展示
+    """
+    answer = (content or '').strip()
+    if not answer:
+        raise ValueError('回复内容为空，请结合本轮查到的信息给出清晰回答')
+
+    cited: list[dict[str, Any]] = []
+    seen_ids: set[int] = set()
+    for fact in facts.values():
+        kind = fact.get('kind')
+        if kind == 'articles':
+            for art in fact.get('articles') or []:
+                aid = art.get('id')
+                if aid and aid not in seen_ids and art.get('matched'):
+                    seen_ids.add(aid)
+                    cited.append({
+                        'id': aid,
+                        'title': art.get('title', ''),
+                        'module': art.get('module', ''),
+                    })
+        elif kind == 'article_detail':
+            aid = fact.get('id')
+            if aid and aid not in seen_ids:
+                seen_ids.add(aid)
+                cited.append({
+                    'id': aid,
+                    'title': fact.get('title', ''),
+                    'module': fact.get('module', ''),
+                })
+
+    return {'answer': answer, 'cited_articles': cited}
