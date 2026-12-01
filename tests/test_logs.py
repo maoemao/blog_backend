@@ -1,3 +1,4 @@
+from app.agent.types import AssistantReply
 from app.routes import chat as chat_routes
 from app.utils.logger import init_structured_logger, log_event
 
@@ -18,12 +19,12 @@ def test_logs_capture_api_and_sse_lifecycle(client, auth_headers, app, tmp_path,
     r_api = client.get('/api/tags')
     assert r_api.status_code == 200
 
-    # 2. 触发一次 SSE 流式对话
-    def fake_stream(api_key, model, payload):
-        yield '你好，'
-        yield '日志测试成功。'
+    # 2. 触发一次 Agent SSE 对话
+    class FakeModel:
+        def next(self, messages, tool_specs):
+            return AssistantReply(content='你好，日志测试成功。')
 
-    monkeypatch.setattr(chat_routes, 'stream_gemini_sse', fake_stream)
+    monkeypatch.setattr(chat_routes, '_create_model', lambda api_key, model_name: FakeModel())
     r_sse = client.post(
         '/api/chat',
         headers=auth_headers,
@@ -45,7 +46,7 @@ def test_logs_capture_api_and_sse_lifecycle(client, auth_headers, app, tmp_path,
     assert 'SSE_END' in sse_events
 
     end_item = next(item for item in sse_items if item['event'] == 'SSE_END')
-    assert end_item['meta']['chunks'] == 2
+    assert end_item['meta']['steps'] == 1
     assert end_item['meta']['chars'] == len('你好，日志测试成功。')
     assert end_item['meta']['response'] == '你好，日志测试成功。'
 
