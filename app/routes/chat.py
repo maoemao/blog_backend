@@ -42,7 +42,7 @@ def _get_gemini_fallback_models() -> list[str]:
     raw = (
         current_app.config.get('GEMINI_FALLBACK_MODELS')
         or os.environ.get('GEMINI_FALLBACK_MODELS')
-        or 'gemini-2.5-flash'
+        or 'gemini-3.8-flash,gemini-3.5-flash-lite'
     )
     return [m.strip() for m in str(raw).split(',') if m.strip()]
 
