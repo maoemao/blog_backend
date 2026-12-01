@@ -2,6 +2,7 @@ import os
 import re
 from flask import Blueprint, current_app, request, jsonify, g
 from app import db
+from app.agent.rag import delete_article_chunks, get_api_key, index_article
 from app.models.article import Article
 from app.models.article_sync import ArticleSyncRecord
 from app.models.category import Category
@@ -265,6 +266,12 @@ def create_article():
     db.session.add(article)
     db.session.commit()
 
+    if not current_app.config.get('TESTING') and get_api_key():
+        try:
+            index_article(article, api_key=get_api_key())
+        except Exception:
+            db.session.rollback()
+
     return jsonify(article.to_dict()), 201
 
 @articles_bp.route('/articles/<int:article_id>', methods=['PUT'])
@@ -345,6 +352,12 @@ def update_article(article_id):
 
     db.session.commit()
 
+    if not current_app.config.get('TESTING') and get_api_key():
+        try:
+            index_article(article, api_key=get_api_key())
+        except Exception:
+            db.session.rollback()
+
     return jsonify(article.to_dict()), 200
 
 @articles_bp.route('/articles/<int:article_id>', methods=['DELETE'])
@@ -382,6 +395,7 @@ def delete_article(article_id):
     if article.author_id != current_user.id:
         return jsonify({'error': 'Forbidden', 'message': 'You can only delete your own articles'}), 403
 
+    delete_article_chunks(article.id)
     db.session.delete(article)
     db.session.commit()
 

@@ -86,6 +86,16 @@ def publish_reply(content: str | None, facts: dict[str, dict[str, Any]]) -> dict
                         'module': art.get('module', ''),
                         'url': art.get('url') or f'#article/{aid}',
                     })
+            for ch in fact.get('chunks') or []:
+                aid = ch.get('article_id')
+                if aid and aid not in seen_ids:
+                    seen_ids.add(aid)
+                    cited.append({
+                        'id': aid,
+                        'title': ch.get('title', ''),
+                        'module': ch.get('module', ''),
+                        'url': ch.get('url') or f'#article/{aid}',
+                    })
         elif kind == 'article_detail':
             aid = fact.get('id')
             if aid and aid not in seen_ids:
