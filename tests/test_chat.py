@@ -219,7 +219,7 @@ def test_gemini_model_falls_back_on_503(monkeypatch):
 
     called_models = []
 
-    def fake_call(self, body, model_name):
+    def fake_call(self, body, model_name, req_timeout=None):
         called_models.append(model_name)
         if model_name == 'gemini-3.1-flash-lite':
             raise RuntimeError('Gemini 模型 (gemini-3.1-flash-lite) 当前高峰拥挤 (HTTP 503)')
@@ -236,7 +236,33 @@ def test_gemini_model_falls_back_on_503(monkeypatch):
     )
     reply = m.next([{'role': 'user', 'content': '你好'}], [])
     assert reply.content == '已通过备用模型完成回答。'
-    assert called_models == ['gemini-3.1-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash']
+    assert m.last_used_model == 'gemini-3.8-flash'
+    assert called_models == ['gemini-3.1-flash-lite', 'gemini-3.8-flash']
+
+
+def test_gemini_model_fast_failover_on_timeout(monkeypatch):
+    from app.agent.model import GeminiModel
+
+    called_models = []
+
+    def fake_call(self, body, model_name, req_timeout=None):
+        called_models.append(model_name)
+        if model_name == 'gemini-3.1-flash-lite':
+            raise TimeoutError('The read operation timed out')
+        return AssistantReply(content='超时后快速切换到备用模型成功。')
+
+    monkeypatch.setattr(GeminiModel, '_call_stream_once', fake_call)
+
+    m = GeminiModel(
+        api_key='test-key',
+        model='gemini-3.1-flash-lite',
+        timeout=20,
+        total_timeout=45,
+        fallback_models=['gemini-3.8-flash'],
+    )
+    reply = m.next([{'role': 'user', 'content': '记住我的偏好'}], [])
+    assert reply.content == '超时后快速切换到备用模型成功。'
+    assert called_models == ['gemini-3.1-flash-lite', 'gemini-3.8-flash']
 
 
 def test_chat_history_saved_and_paginated_5_per_page(client, auth_headers, app, monkeypatch):
