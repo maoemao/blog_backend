@@ -718,10 +718,16 @@
         const safe = safeUrl(url);
         return safe ? `<img src="${esc(safe)}" alt="${alt}" loading="lazy" />` : alt;
       });
-      // 链接 [text](url)
+      // 链接 [text](url)：站内文章链接 #article/ID 支持直接跳转，普通外链新标签打开
       s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, label, url) => {
         const safe = safeUrl(url);
-        return safe ? `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
+        if (!safe) return label;
+        const artMatch = safe.match(/^(?:https?:\/\/[^/#]+\/?)?#article\/(\d+)$/i);
+        if (artMatch) {
+          const aid = Number(artMatch[1]);
+          return `<a href="#article/${aid}" onclick="event.preventDefault();openArticleFromChat(${aid})">${label}</a>`;
+        }
+        return `<a href="${esc(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
       });
       s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
       s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
@@ -1217,9 +1223,18 @@
 
     function goPage(p) { state.page = p; loadArticles(); }
 
+    function openArticleFromChat(id) {
+      closeChatDrawer();
+      openArticle(id);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
     async function openArticle(id) {
       try {
         const a = await apiFetch(`/articles/${id}`);
+        if (location.hash !== `#article/${id}`) {
+          history.replaceState(null, '', `#article/${id}`);
+        }
         const isOwner = state.user && a.author && state.user.id === a.author.id;
         const loggedIn = Boolean(state.token && state.user);
 
@@ -1593,7 +1608,7 @@
       };
       const cited = Array.isArray(item.cited_articles) ? item.cited_articles : [];
       const toolSummary = cited.length
-        ? `🔍 本轮参考站内笔记（${cited.length} 篇）：${cited.map(a => `《${a.title}》`).join('、')}`
+        ? `🔍 本轮参考站内笔记（${cited.length} 篇）：${cited.map(a => `[《${a.title}》](#article/${a.id})`).join('、')}`
         : '';
       const userMsg = {
         role: 'user',
@@ -1837,7 +1852,7 @@
         if (m.role === 'user') {
           return `<div class="chat-msg user"><div class="chat-bubble">${esc(m.content)}</div></div>`;
         }
-        const toolHtml = m.toolSummary ? `<div class="chat-tool-badge">${esc(m.toolSummary)}</div>` : '';
+        const toolHtml = m.toolSummary ? `<div class="chat-tool-badge">${renderInlineMd(m.toolSummary)}</div>` : '';
         const contentHtml = m.content
           ? `<div class="chat-bubble markdown-body">${renderMarkdown(m.content)}</div>`
           : `<div class="chat-bubble" style="color:var(--muted);">Agent 执行中...</div>`;
@@ -1967,7 +1982,7 @@
                 chatState.historyTotal += 1;
               }
               if (Array.isArray(evt.snapshot.cited_articles) && evt.snapshot.cited_articles.length) {
-                const titles = evt.snapshot.cited_articles.map(a => `《${a.title}》`).join('、');
+                const titles = evt.snapshot.cited_articles.map(a => `[《${a.title}》](#article/${a.id})`).join('、');
                 assistantMsg.toolSummary = `🔍 本轮参考站内笔记（${evt.snapshot.cited_articles.length} 篇）：${titles}`;
                 renderChatMessages();
               }
@@ -2194,8 +2209,20 @@
       }
     });
 
+    function handleRouteHash() {
+      const m = location.hash.match(/^#article\/(\d+)$/);
+      if (m) {
+        openArticle(Number(m[1]));
+        return true;
+      }
+      return false;
+    }
+    window.addEventListener('hashchange', handleRouteHash);
+
     syncAuthUI();
-    loadMeta().then(loadArticles);
+    loadMeta().then(() => {
+      if (!handleRouteHash()) loadArticles();
+    });
   </script>
 </body>
 </html>

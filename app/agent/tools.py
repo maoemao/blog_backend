@@ -37,10 +37,11 @@ TOOL_SPECS: list[dict[str, Any]] = [
     ),
     _define_tool(
         'search_blog_articles',
-        '按关键词搜索站内博客文章，支持按模块名（module）过滤。返回命中文章的 id、title、module 和 description。',
+        '按关键词搜索站内博客文章，支持按模块名（module）过滤。返回准确命中总数 total_matched 以及命中文章的 id、title、module、url（#article/ID）和 description。',
         {
             'query': {'type': 'string', 'description': '搜索关键词（中文或英文），为空时返回该模块下最新文章'},
             'module': {'type': 'string', 'description': '可选模块/分类名，例如 "博客搭建"、"AI聊天模块"、"Agent 学习手册"；省略或填 "all" 表示检索全部'},
+            'limit': {'type': 'integer', 'description': '可选，最多返回多少篇文章详情，默认 15，最大 30'},
         },
         required=['query'],
     ),
@@ -116,9 +117,10 @@ def _resolve_module_name(raw_scope: str) -> str:
     return scope
 
 
-def _exec_search_articles(query_text: str, module: str, limit: int = 5) -> dict[str, Any]:
+def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict[str, Any]:
     path_map = {r.article_id: r.source_path for r in ArticleSyncRecord.query.all()}
     mod_clean = _resolve_module_name(module)
+    safe_limit = max(1, min(30, int(limit or 15)))
 
     q = Article.query
     if mod_clean and mod_clean.lower() != 'all':
@@ -131,21 +133,36 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 5) -> dict[
             if matched_ids:
                 q = q.filter(Article.id.in_(matched_ids))
             else:
-                return {'kind': 'articles', 'query': query_text, 'module': mod_clean, 'matched': False, 'articles': []}
+                return {
+                    'kind': 'articles',
+                    'query': query_text,
+                    'module': mod_clean,
+                    'matched': False,
+                    'total_matched': 0,
+                    'returned_count': 0,
+                    'articles': [],
+                }
 
     tokens = [t for t in re.findall(r'[\u4e00-\u9fff]{2,}|[A-Za-z0-9_+#.-]{2,}', query_text or '') if len(t) <= 32]
     tokens = list(dict.fromkeys(tokens))[:5]
 
     articles = []
     matched = False
+    total_matched = 0
     if tokens:
         conds = []
         for tok in tokens:
             like = f'%{tok}%'
             conds.append(Article.title.ilike(like))
             conds.append(Article.content.ilike(like))
-        articles = q.filter(or_(*conds)).order_by(Article.updated_at.desc()).limit(limit).all()
-        matched = bool(articles)
+        filtered_q = q.filter(or_(*conds))
+        total_matched = filtered_q.count()
+        articles = filtered_q.order_by(Article.updated_at.desc()).limit(safe_limit).all()
+        matched = total_matched > 0
+    else:
+        total_matched = q.count()
+        articles = q.order_by(Article.updated_at.desc()).limit(safe_limit).all()
+        matched = total_matched > 0
 
     if not articles:
         articles = q.order_by(Article.updated_at.desc()).limit(3).all()
@@ -155,6 +172,7 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 5) -> dict[
             'id': a.id,
             'title': a.title,
             'module': _module_of_article(a, path_map),
+            'url': f'#article/{a.id}',
             'description': _extract_description(a.content),
             'matched': matched,
         }
@@ -165,6 +183,8 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 5) -> dict[
         'query': query_text,
         'module': mod_clean or 'all',
         'matched': matched,
+        'total_matched': total_matched,
+        'returned_count': len(items),
         'articles': items,
     }
 
@@ -182,6 +202,7 @@ def _exec_read_article(article_id: int) -> dict[str, Any]:
         'id': art.id,
         'title': art.title,
         'module': _module_of_article(art, path_map),
+        'url': f'#article/{art.id}',
         'content': content,
     }
 
@@ -236,7 +257,8 @@ def run_tool(call: ToolCall, ctx: ToolContext) -> dict[str, Any]:
             if not default_scope:
                 saved_pref = ctx.memory.read(ctx.user_id)
                 default_scope = saved_pref.scope if saved_pref else 'all'
-            fact = _exec_search_articles(str(args.get('query', '')), str(default_scope))
+            req_limit = args.get('limit', 15)
+            fact = _exec_search_articles(str(args.get('query', '')), str(default_scope), limit=int(req_limit))
         elif call.name == 'read_article':
             fact = _exec_read_article(int(args['article_id']))
         elif call.name == 'remember_preference':

@@ -480,6 +480,33 @@ def test_no_blog_context_prompt_and_optional_module_search(app, auth_headers):
     assert any(a['title'] == 'Harness 实战' for a in res_on['articles'])
 
 
+def test_search_articles_returns_total_matched_and_article_urls(app, auth_headers):
+    from app.agent.memory import BlogMemory
+    from app.agent.tools import ToolContext, run_tool
+
+    user = User.query.first()
+    created_ids = []
+    for i in range(1, 8):
+        art = Article(title=f'Harness 专题 {i}', content=f'第 {i} 篇关于 Harness 架构的实践。', author_id=user.id)
+        db.session.add(art)
+        db.session.flush()
+        created_ids.append(art.id)
+    db.session.add(Article(title='无关文章', content='今天天气不错。', author_id=user.id))
+    db.session.commit()
+
+    ctx = ToolContext(user_id=user.id, question='仓库中有多少跟harness相关的文章', memory=BlogMemory(), use_blog_context=True)
+    res = run_tool(ToolCall(id='c3', name='search_blog_articles', arguments={'query': 'harness', 'limit': 5}), ctx)
+    assert res['ok'] is True
+    assert res['total_matched'] == 7
+    assert res['returned_count'] == 5
+    assert all(a['url'] == f"#article/{a['id']}" for a in res['articles'])
+
+    detail = run_tool(ToolCall(id='c4', name='read_article', arguments={'article_id': created_ids[0]}), ctx)
+    assert detail['ok'] is True
+    assert detail['url'] == f'#article/{created_ids[0]}'
+
+
+
 
 
 
