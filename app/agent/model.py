@@ -177,26 +177,29 @@ def _parse_gemini_parts(
 
 
 class GeminiModel:
-    """真实 Gemini 模型适配器（基于流式 SSE + 原生 Function Calling，强制 IPv4，支持 503/超时自动重试与备用模型降级）"""
+    """真实 Gemini 模型适配器（基于流式 SSE + 原生 Function Calling，强制 IPv4，严格控制总超时避免代理断流）"""
 
     def __init__(
         self,
         api_key: str,
         model: str = 'gemini-3.1-flash-lite',
-        timeout: int = 60,
+        timeout: int = 20,
+        total_timeout: int = 45,
         max_retries: int = 1,
         fallback_models: list[str] | None = None,
     ):
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        self.total_timeout = total_timeout
         self.max_retries = max_retries
+        self.last_used_model = model
         self.fallback_models = [
             m.strip() for m in (fallback_models or [])
             if m and m.strip() and m.strip() != model
         ]
 
-    def _call_stream_once(self, body: bytes, model_name: str) -> AssistantReply:
+    def _call_stream_once(self, body: bytes, model_name: str, req_timeout: float | None = None) -> AssistantReply:
         """
         使用 :streamGenerateContent?alt=sse 替代非流式 :generateContent：
         服务端边生成边推块，避免长思考/长回答期间连接静默超过读超时。
@@ -208,10 +211,11 @@ class GeminiModel:
             'x-goog-api-key': self.api_key,
         }
 
+        effective_timeout = max(5.0, float(req_timeout if req_timeout is not None else self.timeout))
         conn = _IPv4HTTPSConnection(
             GEMINI_API_HOST,
             443,
-            timeout=self.timeout,
+            timeout=effective_timeout,
             context=ssl.create_default_context(),
         )
         try:
@@ -265,33 +269,43 @@ class GeminiModel:
 
     def next(self, messages: list[dict[str, Any]], tool_specs: list[dict[str, Any]]) -> AssistantReply:
         candidate_models = [self.model, *self.fallback_models]
+        deadline = time.monotonic() + max(self.total_timeout, self.timeout)
         last_err: Exception | None = None
 
         for idx, model_name in enumerate(candidate_models):
+            remaining = deadline - time.monotonic()
+            if idx > 0 and remaining < 6:
+                break
+
             payload = _to_gemini_payload(messages, tool_specs, model=model_name)
             body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
-            attempts = (self.max_retries + 1) if idx == 0 else 1
+            # 有备用模型时，503/超时直接快速切备用模型，避免在挂死的模型上重复浪费时间触发 Nginx 60s 断流
+            attempts = (self.max_retries + 1) if (idx == 0 and not self.fallback_models) else 1
 
             for attempt in range(attempts):
+                req_timeout = min(float(self.timeout), max(5.0, deadline - time.monotonic()))
                 try:
-                    return self._call_stream_once(body, model_name=model_name)
+                    reply = self._call_stream_once(body, model_name=model_name, req_timeout=req_timeout)
+                    self.last_used_model = model_name
+                    return reply
                 except OSError as exc:
-                    last_err = RuntimeError(f'无法连接 Gemini API: {exc}')
-                    if attempt < attempts - 1:
-                        time.sleep(0.8)
+                    last_err = RuntimeError(f'无法连接 Gemini API ({model_name}): {exc}')
+                    if attempt < attempts - 1 and (deadline - time.monotonic()) >= 8:
+                        time.sleep(0.5)
                         continue
-                    break  # 当前模型超时/断连，尝试下一个备用模型
+                    break  # 当前模型超时/断连，立刻切下一个备用模型
                 except RuntimeError as exc:
-                    last_err = exc
                     err_text = str(exc)
-                    # 仅对 503 高峰拥挤做重试或降级；400/401/403 等确定性错误直接抛出
                     if 'HTTP 503' in err_text:
-                        if attempt < attempts - 1:
-                            time.sleep(1.0)
+                        last_err = exc
+                        if attempt < attempts - 1 and (deadline - time.monotonic()) >= 8:
+                            time.sleep(0.5)
                             continue
                         break
-                    # 备用模型若不存在 (404)，继续尝试或抛原始主模型错误
+                    # 备用模型若不存在 (404)，保留主模型错误继续尝试下一个
                     if idx > 0 and 'HTTP 404' in err_text:
+                        if last_err is None:
+                            last_err = exc
                         break
                     raise
 
