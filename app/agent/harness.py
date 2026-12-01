@@ -84,6 +84,7 @@ def publish_reply(content: str | None, facts: dict[str, dict[str, Any]]) -> dict
                         'id': aid,
                         'title': art.get('title', ''),
                         'module': art.get('module', ''),
+                        'url': art.get('url') or f'#article/{aid}',
                     })
         elif kind == 'article_detail':
             aid = fact.get('id')
@@ -93,6 +94,7 @@ def publish_reply(content: str | None, facts: dict[str, dict[str, Any]]) -> dict
                     'id': aid,
                     'title': fact.get('title', ''),
                     'module': fact.get('module', ''),
+                    'url': fact.get('url') or f'#article/{aid}',
                 })
 
     return {'answer': answer, 'cited_articles': cited}
