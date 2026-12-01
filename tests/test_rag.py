@@ -119,3 +119,30 @@ def test_rag_status_and_graceful_fallback_when_unindexed(client, auth_headers, a
     assert res['mode'] == 'keyword_fallback'
     assert res['total_matched'] == 1
     assert res['articles'][0]['title'] == 'Harness 实战笔记'
+
+
+def test_rag_batch_limit_resumable_indexing(client, auth_headers, app, monkeypatch):
+    app.config['GEMINI_API_KEY'] = 'test-key'
+    monkeypatch.setattr(rag_mod, 'embed_texts', _fake_embed_texts)
+
+    user = User.query.first()
+    for i in range(1, 6):
+        db.session.add(Article(title=f'RAG 文章 {i}', content=f'关于护栏与记忆的第 {i} 篇内容。', author_id=user.id))
+    db.session.commit()
+
+    # 第 1 批限 2 篇 -> 剩余 3 篇
+    b1 = client.post('/api/chat/rag/reindex', headers=auth_headers, json={'batch_limit': 2}).get_json()
+    assert b1['indexed'] == 2
+    assert b1['remaining_unindexed'] == 3
+
+    # 第 2 批再限 2 篇 -> 自动跳过前 2 篇，新增 2 篇，剩余 1 篇
+    b2 = client.post('/api/chat/rag/reindex', headers=auth_headers, json={'batch_limit': 2}).get_json()
+    assert b2['indexed'] == 2
+    assert b2['skipped'] == 2
+    assert b2['remaining_unindexed'] == 1
+
+    # 第 3 批收尾最后 1 篇 -> 剩余 0 篇
+    b3 = client.post('/api/chat/rag/reindex', headers=auth_headers, json={'batch_limit': 2}).get_json()
+    assert b3['indexed'] == 1
+    assert b3['remaining_unindexed'] == 0
+

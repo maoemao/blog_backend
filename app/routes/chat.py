@@ -148,8 +148,15 @@ def trigger_chat_rag_reindex():
 
     data = request.get_json(silent=True) or {}
     force = bool(data.get('force', False))
+    batch_limit = max(0, min(50, int(data.get('batch_limit', 0) or 0)))
+    throttle_sec = 0.0 if current_app.config.get('TESTING') else 0.35
     t0 = time.time()
-    report = reindex_all_articles(api_key=api_key, force=force)
+    report = reindex_all_articles(
+        api_key=api_key,
+        force=force,
+        batch_limit=batch_limit,
+        throttle_sec=throttle_sec,
+    )
     duration_ms = round((time.time() - t0) * 1000, 1)
     stats = get_rag_stats()
 
