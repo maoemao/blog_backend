@@ -78,5 +78,14 @@ def create_app(config_class=Config):
     from app import models  # noqa: F401
     with app.app_context():
         db.create_all()
+        # 兼容已有线上 SQLite 数据库：幂等检查并补齐 chat_turns.feedback 列
+        try:
+            from sqlalchemy import text
+            cols = [row[1] for row in db.session.execute(text('PRAGMA table_info(chat_turns)')).fetchall()]
+            if cols and 'feedback' not in cols:
+                db.session.execute(text('ALTER TABLE chat_turns ADD COLUMN feedback VARCHAR(10)'))
+                db.session.commit()
+        except Exception:
+            db.session.rollback()
 
     return app

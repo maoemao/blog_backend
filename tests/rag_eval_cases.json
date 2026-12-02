@@ -1,0 +1,34 @@
+[
+  {
+    "query": "thought_signature 缺失报 400 怎么解决",
+    "expected_keywords": ["排错", "thought_signature", "多轮工具调用"]
+  },
+  {
+    "query": "怎么防止大模型胡说八道或者编造结果",
+    "expected_keywords": ["护栏", "排错", "Harness", "输出护栏"]
+  },
+  {
+    "query": "Hybrid RAG 为什么用 RRF 倒数排名融合",
+    "expected_keywords": ["Hybrid RAG", "搜索架构演进", "RRF"]
+  },
+  {
+    "query": "Nginx 配置 SSE 为什么会卡顿或 HTTP2 断流",
+    "expected_keywords": ["SSE", "排错", "AI聊天模块", "运维"]
+  },
+  {
+    "query": "博客 AI 助手是如何按 chat_agent_learning 重构的",
+    "expected_keywords": ["模块化重构", "执行记录", "Agent"]
+  },
+  {
+    "query": "个人全栈博客如何设计架构与上线部署",
+    "expected_keywords": ["全栈博客", "架构", "部署"]
+  },
+  {
+    "query": "后台结构化日志分页与脱敏怎么实现",
+    "expected_keywords": ["日志", "JSONL", "脱敏"]
+  },
+  {
+    "query": "AG-UI 和 SSE 流式协议前后端怎么对接",
+    "expected_keywords": ["AG-UI", "SSE", "前后端技术设计"]
+  }
+]

@@ -258,6 +258,39 @@ def delete_chat_history_item(turn_id):
     return jsonify({'deleted': 1, 'id': turn_id}), 200
 
 
+@chat_bp.route('/chat/history/<int:turn_id>/feedback', methods=['POST'])
+@jwt_required
+def set_chat_history_feedback(turn_id):
+    """
+    为单条 AI 对话回复提交 👍 / 👎 反馈（用于沉淀 RAG 评测集）
+    ---
+    tags:
+      - AI 助手
+    security:
+      - Bearer: []
+    responses:
+      200:
+        description: 反馈已保存
+      400:
+        description: 参数非法
+      404:
+        description: 对话记录不存在
+    """
+    user = get_current_user()
+    turn = ChatTurn.query.filter_by(id=turn_id, user_id=user.id).first()
+    if not turn:
+        return jsonify({'error': 'Not Found', 'message': '对话记录不存在'}), 404
+
+    data = request.get_json(silent=True) or {}
+    fb = data.get('feedback')
+    if fb not in ('up', 'down', None, ''):
+        return jsonify({'error': 'Bad Request', 'message': 'feedback 仅支持 up / down / null'}), 400
+
+    turn.feedback = fb or None
+    db.session.commit()
+    return jsonify({'id': turn.id, 'feedback': turn.feedback}), 200
+
+
 @chat_bp.route('/chat', methods=['POST'])
 @jwt_required
 def chat_stream():

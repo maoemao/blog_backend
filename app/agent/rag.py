@@ -401,15 +401,17 @@ def vector_search_chunks(
     allowed_article_ids: set[int] | None = None,
     top_k: int = 8,
     min_score: float = 0.35,
+    max_per_article: int = 2,
     api_key: str | None = None,
     model: str | None = None,
 ) -> list[dict[str, Any]]:
     """
-    在线语义检索主函数（Vector Search）：
+    在线语义检索主函数（Vector Search + 同文去重 + Parent-child 章节上下文扩展）：
     1. 先按当前 embedding_model（以及可选的模块文章 ID 白名单）取出候选切片；
     2. 把用户提问用 task_type='RETRIEVAL_QUERY' 向量化；
     3. 逐条计算余弦相似度，过滤掉低于 min_score 的低相关噪声；
-    4. 按相似度降序返回 Top-K 切片，供 tools.py 与关键词路做 RRF 混合融合。
+    4. 按相似度降序筛选 Top-K，同时限制同一篇文章最多占 max_per_article 个名额（防单篇长文霸榜）；
+    5. Parent-child 扩展：将命中切片与同文章同章节（heading）的相邻切片拼接为更完整的父块上下文（最多 580 字）。
     """
     q_clean = (query_text or '').strip()
     if not q_clean:
@@ -430,13 +432,13 @@ def vector_search_chunks(
     if not chunks:
         return []
 
-    # 在线提问仅向量化 1 条文本，耗时约 100~300ms
+    chunk_by_key = {(ch.article_id, ch.chunk_index): ch for ch in chunks}
+
     query_vecs = embed_texts([q_clean], api_key=key, model=model_name, task_type='RETRIEVAL_QUERY')
     if not query_vecs:
         return []
     q_vec = query_vecs[0]
 
-    # 全表暴力点积扫描：对于几百~几千条切片只需十几毫秒，精度 100%（Exact NN，无近似损失）
     scored: list[tuple[float, ArticleChunk]] = []
     for ch in chunks:
         score = cosine_similarity(q_vec, ch.get_vector())
@@ -445,10 +447,21 @@ def vector_search_chunks(
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
     results: list[dict[str, Any]] = []
-    for score, ch in scored[:top_k]:
-        snippet = ch.content.strip()
-        if len(snippet) > 360:
-            snippet = snippet[:360] + '…'
+    per_article_count: dict[int, int] = {}
+
+    for score, ch in scored:
+        if per_article_count.get(ch.article_id, 0) >= max_per_article:
+            continue
+        per_article_count[ch.article_id] = per_article_count.get(ch.article_id, 0) + 1
+
+        snippet_parts = [ch.content.strip()]
+        next_ch = chunk_by_key.get((ch.article_id, ch.chunk_index + 1))
+        if next_ch and next_ch.heading == ch.heading and len(snippet_parts[0]) < 420:
+            snippet_parts.append(next_ch.content.strip())
+        snippet = '\n'.join(snippet_parts)
+        if len(snippet) > 580:
+            snippet = snippet[:580] + '…'
+
         results.append({
             'article_id': ch.article_id,
             'chunk_index': ch.chunk_index,
@@ -456,4 +469,6 @@ def vector_search_chunks(
             'score': round(score, 4),
             'snippet': snippet,
         })
+        if len(results) >= top_k:
+            break
     return results

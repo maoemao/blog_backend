@@ -2,8 +2,10 @@ import os
 import re
 from flask import Blueprint, current_app, request, jsonify, g
 from app import db
+from app.agent.fts import delete_article_fts, upsert_article_fts
 from app.agent.rag import delete_article_chunks, get_api_key, index_article
 from app.models.article import Article
+from app.utils.auto_tagger import extract_auto_tags
 from app.models.article_sync import ArticleSyncRecord
 from app.models.category import Category
 from app.models.tag import Tag
@@ -262,9 +264,16 @@ def create_article():
     if tag_ids:
         tags = Tag.query.filter(Tag.id.in_(tag_ids)).all()
         article.tags = tags
+    else:
+        from app.routes.sync import _get_or_create_tags
+        cat_name = category.name if category_id and category else None
+        auto_tag_names = extract_auto_tags(title, content, module_name=cat_name)
+        if auto_tag_names:
+            article.tags = _get_or_create_tags(auto_tag_names)
 
     db.session.add(article)
     db.session.commit()
+    upsert_article_fts(article)
 
     if not current_app.config.get('TESTING') and get_api_key():
         try:
@@ -350,7 +359,15 @@ def update_article(article_id):
         tags = Tag.query.filter(Tag.id.in_(data['tag_ids'])).all()
         article.tags = tags
 
+    if not article.tags:
+        from app.routes.sync import _get_or_create_tags
+        cat_name = article.category.name if article.category else None
+        auto_tag_names = extract_auto_tags(article.title, article.content, module_name=cat_name)
+        if auto_tag_names:
+            article.tags = _get_or_create_tags(auto_tag_names)
+
     db.session.commit()
+    upsert_article_fts(article)
 
     if not current_app.config.get('TESTING') and get_api_key():
         try:
@@ -396,6 +413,7 @@ def delete_article(article_id):
         return jsonify({'error': 'Forbidden', 'message': 'You can only delete your own articles'}), 403
 
     delete_article_chunks(article.id)
+    delete_article_fts(article.id)
     db.session.delete(article)
     db.session.commit()
 
