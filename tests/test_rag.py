@@ -146,3 +146,70 @@ def test_rag_batch_limit_resumable_indexing(client, auth_headers, app, monkeypat
     assert b3['indexed'] == 1
     assert b3['remaining_unindexed'] == 0
 
+
+def test_fts5_bm25_ranks_title_match_higher_and_auto_tagger_works(client, auth_headers, app):
+    from app.agent.fts import fts_bm25_search, rebuild_fts_index
+    from app.utils.auto_tagger import extract_auto_tags
+
+    tags = extract_auto_tags(
+        'Hybrid RAG 与 SQLite FTS5 实战',
+        '本文介绍通过 Embedding 向量、RRF 融合和 Nginx SSE 搭建个人博客 AI Agent。',
+        module_name='AI聊天模块',
+    )
+    assert 'RAG' in tags
+    assert 'SQLite' in tags
+    assert len(tags) <= 4
+
+    user = User.query.first()
+    art_body_only = Article(
+        title='日常随笔记录',
+        content='今天顺便提了一下 harness 这个概念，没有深入展开。',
+        author_id=user.id,
+    )
+    art_title_match = Article(
+        title='Harness 架构与输出护栏深度实战',
+        content='Harness 负责护栏、步数预算与输出校验。',
+        author_id=user.id,
+    )
+    db.session.add_all([art_body_only, art_title_match])
+    db.session.commit()
+
+    rebuild_fts_index()
+    hits = fts_bm25_search('Harness', limit=5)
+    assert len(hits) >= 2
+    assert hits[0]['article_id'] == art_title_match.id
+
+
+def test_publish_reply_blocks_fabricated_article_links_and_feedback_api(client, auth_headers, app):
+    import pytest
+    from app.agent.harness import publish_reply
+    from app.models.chat_turn import ChatTurn
+
+    facts = {
+        'f1': {
+            'kind': 'articles',
+            'articles': [{'id': 12, 'title': '真实文章', 'module': 'AI聊天模块', 'url': '#article/12', 'matched': True}],
+        }
+    }
+    # 引用真实 ID 12 应通过
+    ok_res = publish_reply('推荐阅读 [《真实文章》](#article/12)。', facts)
+    assert ok_res['cited_articles'][0]['id'] == 12
+
+    # 编造不存在的 ID 999 应被护栏拦截
+    with pytest.raises(ValueError, match='999'):
+        publish_reply('推荐阅读 [《编造文章》](#article/999)。', facts)
+
+    # 验证 👍 / 👎 反馈接口
+    user = User.query.first()
+    turn = ChatTurn(user_id=user.id, thread_id='t1', question='Q', answer='A')
+    db.session.add(turn)
+    db.session.commit()
+
+    fb_resp = client.post(f'/api/chat/history/{turn.id}/feedback', headers=auth_headers, json={'feedback': 'up'})
+    assert fb_resp.status_code == 200
+    assert fb_resp.get_json()['feedback'] == 'up'
+
+    hist = client.get('/api/chat/history?page=1', headers=auth_headers).get_json()
+    assert hist['items'][0]['feedback'] == 'up'
+
+

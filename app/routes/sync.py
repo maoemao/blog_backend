@@ -11,11 +11,13 @@ from datetime import datetime
 from flask import Blueprint, current_app, jsonify
 
 from app import db
+from app.agent.fts import rebuild_fts_index
 from app.models.article import Article
 from app.models.article_sync import ArticleSyncRecord
 from app.models.category import Category
 from app.models.tag import Tag
 from app.utils.auth import get_current_user, jwt_required
+from app.utils.auto_tagger import extract_auto_tags
 from app.utils.logger import log_event
 from app.utils.middleware import get_request_id
 
@@ -259,23 +261,13 @@ def _get_sync_sources():
     }]
 
 
-@sync_bp.route('/articles/sync-github', methods=['POST'])
-@jwt_required
-def sync_github_articles():
+def run_article_sync(author_id: int, username: str = 'system', backfill_tags: bool = True):
     """
-    从配置的所有 GitHub 仓库/目录幂等同步 Markdown 文章到博客（需 JWT 鉴权）
-    ---
-    tags:
-      - 文章管理
-    security:
-      - Bearer: []
-    responses:
-      200:
-        description: 返回新增、更新、跳过篇数及各同步源明细
-      401:
-        description: 未登录或 Token 无效
+    可复用的多源文章幂等同步执行函数（供 HTTP 接口、发版自动同步与每日定时任务共用）：
+    - 自动按模块/文件夹归类；
+    - 自动根据标题/正文提取并补齐技术标签（含存量无标签文章）；
+    - 同步完成后自动刷新 SQLite FTS5 全文索引。
     """
-    user = get_current_user()
     token = (current_app.config.get('GITHUB_TOKEN') or os.environ.get('GITHUB_TOKEN') or '').strip()
     sources_cfg = _get_sync_sources()
 
@@ -284,6 +276,7 @@ def sync_github_articles():
     total_updated = 0
     total_skipped = 0
     total_docs = 0
+    auto_tagged = 0
     all_items = []
     source_reports = []
     used_sources = set()
@@ -336,6 +329,16 @@ def sync_github_articles():
 
             if record and existing_article:
                 if record.content_hash == content_hash:
+                    if backfill_tags and not existing_article.tags:
+                        inferred = extract_auto_tags(
+                            existing_article.title,
+                            existing_article.content,
+                            module_name=parsed['category_name'],
+                            existing_tags=parsed['tag_names'],
+                        )
+                        if inferred:
+                            existing_article.tags = _get_or_create_tags(inferred)
+                            auto_tagged += 1
                     s_skipped += 1
                     all_items.append({
                         'source_path': source_path,
@@ -350,8 +353,15 @@ def sync_github_articles():
                 if parsed['category_name']:
                     cat = _get_or_create_category(parsed['category_name'])
                     existing_article.category_id = cat.id if cat else None
-                if parsed['tag_names']:
-                    existing_article.tags = _get_or_create_tags(parsed['tag_names'])
+                final_tags = extract_auto_tags(
+                    parsed['title'],
+                    parsed['content'],
+                    module_name=parsed['category_name'],
+                    existing_tags=parsed['tag_names'],
+                )
+                if final_tags:
+                    existing_article.tags = _get_or_create_tags(final_tags)
+                    auto_tagged += 1
                 record.content_hash = content_hash
                 record.synced_at = datetime.utcnow()
                 s_updated += 1
@@ -366,11 +376,18 @@ def sync_github_articles():
                 article = Article(
                     title=parsed['title'],
                     content=parsed['content'],
-                    author_id=user.id,
+                    author_id=author_id,
                     category_id=cat.id if cat else None,
                 )
-                if parsed['tag_names']:
-                    article.tags = _get_or_create_tags(parsed['tag_names'])
+                final_tags = extract_auto_tags(
+                    parsed['title'],
+                    parsed['content'],
+                    module_name=parsed['category_name'],
+                    existing_tags=parsed['tag_names'],
+                )
+                if final_tags:
+                    article.tags = _get_or_create_tags(final_tags)
+                    auto_tagged += 1
                 db.session.add(article)
                 db.session.flush()
 
@@ -421,13 +438,14 @@ def sync_github_articles():
             message=f'所有同步源均拉取失败：{err_msg[:200]}',
             meta={'sources': source_reports},
         )
-        return jsonify({
+        return {
             'error': 'Sync Failed',
             'message': f'拉取 GitHub 文章失败：{err_msg[:240]}',
             'sources': source_reports,
-        }), 502
+        }, 502
 
     db.session.commit()
+    rebuild_fts_index()
 
     primary_source = 'github' if 'github' in used_sources else 'local'
     result = {
@@ -436,6 +454,7 @@ def sync_github_articles():
         'created': total_created,
         'updated': total_updated,
         'skipped': total_skipped,
+        'auto_tagged': auto_tagged,
         'sources': source_reports,
         'items': all_items,
     }
@@ -446,15 +465,36 @@ def sync_github_articles():
         category='api',
         event='GITHUB_SYNC',
         request_id=get_request_id() or '-',
-        message=f'多源文章同步完成（来源: {primary_source}）：新增 {total_created} 篇，更新 {total_updated} 篇，跳过 {total_skipped} 篇',
+        message=f'多源文章同步完成（来源: {primary_source}）：新增 {total_created} 篇，更新 {total_updated} 篇，跳过 {total_skipped} 篇，自动打标 {auto_tagged} 篇',
         meta={
-            'user': user.username,
+            'user': username,
             'source': primary_source,
             'created': total_created,
             'updated': total_updated,
             'skipped': total_skipped,
+            'auto_tagged': auto_tagged,
             'sources': source_reports,
         },
     )
+    return result, 200
 
-    return jsonify(result), 200
+
+@sync_bp.route('/articles/sync-github', methods=['POST'])
+@jwt_required
+def sync_github_articles():
+    """
+    从配置的所有 GitHub 仓库/目录幂等同步 Markdown 文章到博客（需 JWT 鉴权）
+    ---
+    tags:
+      - 文章管理
+    security:
+      - Bearer: []
+    responses:
+      200:
+        description: 返回新增、更新、跳过篇数及各同步源明细
+      401:
+        description: 未登录或 Token 无效
+    """
+    user = get_current_user()
+    result, status_code = run_article_sync(author_id=user.id, username=user.username, backfill_tags=True)
+    return jsonify(result), status_code

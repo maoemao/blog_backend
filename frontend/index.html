@@ -194,8 +194,42 @@
     .empty { text-align: center; color: var(--muted); padding: 48px 16px; }
     .pager { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 18px; }
 
+    .mobile-only { display: none; }
+    .sidebar-backdrop {
+      display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.42); z-index: 44;
+    }
+    .sidebar-backdrop.open { display: block; }
+    .sidebar-drawer-head {
+      display: none; align-items: center; justify-content: space-between;
+      padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--border);
+    }
+    .chat-fb-btn {
+      background: none; border: 1px solid transparent; border-radius: 6px;
+      padding: 1px 6px; cursor: pointer; font-size: 12px; color: var(--muted);
+    }
+    .chat-fb-btn:hover { border-color: var(--border); color: var(--text); }
+    .chat-fb-btn.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+
     @media (max-width: 820px) {
-      .container { grid-template-columns: 1fr; }
+      .mobile-only { display: inline-flex; }
+      .topbar { padding: 10px 14px; gap: 8px; }
+      .brand { font-size: 16px; }
+      .brand small { display: none; }
+      .nav-actions { gap: 6px; }
+      .nav-actions .btn { padding: 5px 9px; font-size: 12.5px; }
+      .container { grid-template-columns: 1fr; margin: 14px auto; padding: 0 12px 48px; gap: 14px; }
+      .panel { padding: 14px 15px; }
+      .article-card { padding: 15px 16px; }
+      .series-card { padding: 14px 15px; gap: 12px; }
+      .markdown-body { font-size: 15px; line-height: 1.75; }
+      .sidebar-drawer {
+        position: fixed; top: 0; left: 0; bottom: 0; width: 82vw; max-width: 310px;
+        background: var(--bg); z-index: 45; padding: 16px 14px; overflow-y: auto;
+        box-shadow: 6px 0 24px rgba(0,0,0,0.2);
+        transform: translateX(-105%); transition: transform 0.22s ease;
+      }
+      .sidebar-drawer.open { transform: translateX(0); }
+      .sidebar-drawer-head { display: flex; }
       .editor-meta-row { grid-template-columns: 1fr; }
       .md-split { grid-template-columns: 1fr; height: auto; }
       .md-edit-pane textarea { min-height: 240px; }
@@ -437,8 +471,11 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand" id="homeBtn">
-      Tony's Blog <small>Flask + Markdown 轻量博客后台</small>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <button class="btn sm mobile-only" type="button" id="mobileFilterBtn">☰ 筛选</button>
+      <div class="brand" id="homeBtn">
+        Tony's Blog <small>Flask + Markdown 轻量博客后台</small>
+      </div>
     </div>
     <div class="nav-actions">
       <a class="btn" href="/api-docs/" target="_blank">Swagger API</a>
@@ -453,8 +490,14 @@
     </div>
   </header>
 
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
   <div class="container">
-    <aside>
+    <aside class="sidebar-drawer" id="sidebarDrawer">
+      <div class="sidebar-drawer-head">
+        <strong>分类与标签筛选</strong>
+        <button class="btn sm" type="button" id="closeSidebarBtn">关闭</button>
+      </div>
       <div class="panel">
         <h3>
           <span>分类筛选</span>
@@ -993,11 +1036,28 @@
         `).join('');
     }
 
+    function openMobileSidebar() {
+      $('sidebarDrawer').classList.add('open');
+      $('sidebarBackdrop').classList.add('open');
+    }
+    function closeMobileSidebar() {
+      $('sidebarDrawer').classList.remove('open');
+      $('sidebarBackdrop').classList.remove('open');
+    }
+    function pushRoute(hash, { replace = false } = {}) {
+      const target = hash || '#/';
+      if (location.hash === target) return;
+      if (replace) history.replaceState(null, '', target);
+      else history.pushState(null, '', target);
+    }
+
     function setCategory(id) {
       state.filterCategory = id;
       state.page = 1;
       state.activeModule = null;
       state.viewMode = (id === null && state.filterTag === null) ? 'modules' : 'list';
+      closeMobileSidebar();
+      pushRoute('#/');
       renderSidebar();
       loadArticles();
     }
@@ -1006,6 +1066,8 @@
       state.page = 1;
       state.activeModule = null;
       state.viewMode = (id === null && state.filterCategory === null) ? 'modules' : 'list';
+      closeMobileSidebar();
+      pushRoute('#/');
       renderSidebar();
       loadArticles();
     }
@@ -1080,14 +1142,16 @@
       loadArticles();
     }
 
-    function openModule(modName) {
+    function openModule(modName, { push = true } = {}) {
       state.viewMode = 'modules';
       state.activeModule = modName;
+      if (push) pushRoute(`#module/${encodeURIComponent(modName)}`);
       renderModuleDetail();
     }
 
-    function backToModules() {
+    function backToModules({ push = true } = {}) {
       state.activeModule = null;
+      if (push) pushRoute('#/');
       renderModulesGrid();
     }
 
@@ -1239,16 +1303,14 @@
 
     function openArticleFromChat(id) {
       closeChatDrawer();
-      openArticle(id);
+      openArticle(id, { push: true });
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
-    async function openArticle(id) {
+    async function openArticle(id, { push = true } = {}) {
       try {
         const a = await apiFetch(`/articles/${id}`);
-        if (location.hash !== `#article/${id}`) {
-          history.replaceState(null, '', `#article/${id}`);
-        }
+        if (push) pushRoute(`#article/${id}`);
         const isOwner = state.user && a.author && state.user.id === a.author.id;
         const loggedIn = Boolean(state.token && state.user);
 
@@ -1651,6 +1713,7 @@
         content: item.answer || '',
         toolSummary,
         turnId: item.id,
+        feedback: item.feedback || null,
         createdAt: item.created_at || '',
         turnRef: turn,
       };
@@ -1717,6 +1780,22 @@
       }
       refreshTurnPicker();
       renderTracePanel(turnIdx);
+    }
+
+    async function submitTurnFeedback(turnId, fb) {
+      if (!turnId || !state.token) return;
+      const msg = chatState.messages.find(m => m.role === 'assistant' && m.turnId === turnId);
+      const nextFb = (msg && msg.feedback === fb) ? null : fb;
+      try {
+        const res = await apiFetch(`/chat/history/${turnId}/feedback`, {
+          method: 'POST',
+          body: JSON.stringify({ feedback: nextFb }),
+        });
+        if (msg) msg.feedback = res.feedback;
+        renderChatMessages({ keepScroll: true });
+      } catch (err) {
+        toast(err.message, 'err');
+      }
     }
 
     async function deleteHistoryTurn(turnId) {
@@ -1890,11 +1969,15 @@
         const traceBtn = turnIdx >= 0
           ? `<button class="chat-link-btn" type="button" onclick="viewTurnTrace(${turnIdx})">查看执行记录</button>`
           : '';
+        const fbBtns = m.turnId
+          ? `<button class="chat-fb-btn ${m.feedback === 'up' ? 'active' : ''}" type="button" title="有帮助" onclick="submitTurnFeedback(${m.turnId}, 'up')">👍</button>`
+            + `<button class="chat-fb-btn ${m.feedback === 'down' ? 'active' : ''}" type="button" title="答得不好" onclick="submitTurnFeedback(${m.turnId}, 'down')">👎</button>`
+          : '';
         const delBtn = m.turnId
           ? `<button class="chat-link-btn danger" type="button" onclick="deleteHistoryTurn(${m.turnId})">删除</button>`
           : '';
-        const footHtml = (timeText || traceBtn || delBtn)
-          ? `<div class="chat-msg-foot"><span>${esc(timeText)}</span><span class="chat-msg-actions">${traceBtn}${delBtn}</span></div>`
+        const footHtml = (timeText || traceBtn || fbBtns || delBtn)
+          ? `<div class="chat-msg-foot"><span>${esc(timeText)}</span><span class="chat-msg-actions">${fbBtns}${traceBtn}${delBtn}</span></div>`
           : '';
         return `<div class="chat-msg assistant">${toolHtml}${contentHtml}${footHtml}</div>`;
       }).join('');
@@ -2311,19 +2394,38 @@
       }
     });
 
-    function handleRouteHash() {
-      const m = location.hash.match(/^#article\/(\d+)$/);
-      if (m) {
-        openArticle(Number(m[1]));
+    $('mobileFilterBtn').addEventListener('click', openMobileSidebar);
+    $('closeSidebarBtn').addEventListener('click', closeMobileSidebar);
+    $('sidebarBackdrop').addEventListener('click', closeMobileSidebar);
+
+    async function handleRouteHash() {
+      const h = location.hash || '#/';
+      const artMatch = h.match(/^#article\/(\d+)$/);
+      if (artMatch) {
+        await openArticle(Number(artMatch[1]), { push: false });
         return true;
       }
+      const modMatch = h.match(/^#module\/(.+)$/);
+      if (modMatch) {
+        const modName = decodeURIComponent(modMatch[1]);
+        if (!state.modules.length) {
+          const data = await apiFetch('/articles/modules');
+          state.modules = data.modules || [];
+        }
+        openModule(modName, { push: false });
+        return true;
+      }
+      state.activeModule = null;
+      await loadArticles();
       return false;
     }
-    window.addEventListener('hashchange', handleRouteHash);
+    window.addEventListener('popstate', () => { handleRouteHash(); });
+    window.addEventListener('hashchange', () => { handleRouteHash(); });
 
     syncAuthUI();
-    loadMeta().then(() => {
-      if (!handleRouteHash()) loadArticles();
+    loadMeta().then(async () => {
+      if (!location.hash) pushRoute('#/', { replace: true });
+      await handleRouteHash();
     });
   </script>
 </body>

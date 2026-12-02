@@ -55,4 +55,6 @@ jobs:
             fi
             systemctl restart blog-backend
             systemctl is-active --quiet blog-backend
+            # 发版完成后自动执行一次文章同步（自动补分类/标签 + FTS5 索引 + 增量 RAG 向量）
+            ./venv/bin/python3 scripts/sync_articles_cli.py --reindex || true
           "

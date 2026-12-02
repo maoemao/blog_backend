@@ -15,6 +15,7 @@ from typing import Any
 from sqlalchemy import or_
 
 from app import db
+from app.agent.fts import fts_bm25_search
 from app.agent.memory import BlogMemory
 from app.agent.rag import vector_search_chunks
 from app.agent.types import ToolCall
@@ -178,12 +179,12 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
         # 记录允许检索的文章 ID 集合，透传给语义向量路做同范围过滤
         allowed_ids = {row[0] for row in q.with_entities(Article.id).all()}
 
-    # ===== 阶段 1：关键词精确检索路（保证“一共有多少篇”准确计数 & 专有名词 100% 命中） =====
-    # 用正则切出长度 >= 2 的中英文词块，去重后最多取 5 个
+    # ===== 阶段 1：关键词精确检索路（SQLite FTS5 BM25 标题加权排序 + ILIKE 准确计数 total_matched） =====
     tokens = [t for t in re.findall(r'[\u4e00-\u9fff]{2,}|[A-Za-z0-9_+#.-]{2,}', query_text or '') if len(t) <= 32]
     tokens = list(dict.fromkeys(tokens))[:5]
 
     kw_articles: list[Article] = []
+    bm25_scores: dict[int, float] = {}
     keyword_matched = False
     total_matched = 0
     if tokens:
@@ -193,9 +194,24 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
             conds.append(Article.title.ilike(like))
             conds.append(Article.content.ilike(like))
         filtered_q = q.filter(or_(*conds))
-        # 先 count() 拿全库准确命中篇数，再 limit 取展示列表
         total_matched = filtered_q.count()
-        kw_articles = filtered_q.order_by(Article.updated_at.desc()).limit(safe_limit).all()
+        ilike_articles = filtered_q.order_by(Article.updated_at.desc()).limit(safe_limit).all()
+
+        # 优先使用 SQLite FTS5 BM25 相关性排序（标题权重 4.0，正文权重 1.0）
+        fts_hits = fts_bm25_search(query_text=query_text, allowed_article_ids=allowed_ids, limit=safe_limit)
+        if fts_hits:
+            fts_ids = [h['article_id'] for h in fts_hits]
+            bm25_scores = {h['article_id']: h['bm25'] for h in fts_hits}
+            fetched = {a.id: a for a in Article.query.filter(Article.id.in_(fts_ids)).all()}
+            kw_articles = [fetched[aid] for aid in fts_ids if aid in fetched]
+            seen_kw = {a.id for a in kw_articles}
+            for a in ilike_articles:
+                if a.id not in seen_kw:
+                    kw_articles.append(a)
+            kw_articles = kw_articles[:safe_limit]
+            total_matched = max(total_matched, len(fts_hits))
+        else:
+            kw_articles = ilike_articles
         keyword_matched = total_matched > 0
     else:
         total_matched = q.count()
@@ -273,6 +289,8 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
             entry['matched_by'] = matched_by[a.id]
         if a.id in best_vec_score:
             entry['score'] = best_vec_score[a.id]
+        if a.id in bm25_scores:
+            entry['bm25'] = bm25_scores[a.id]
         items.append(entry)
 
     # 返回前 5 条高相关正文切片，让大模型直接读到文章后半段的技术细节，不必每篇都调 read_article

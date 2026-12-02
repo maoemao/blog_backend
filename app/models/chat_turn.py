@@ -18,6 +18,7 @@ class ChatTurn(db.Model):
     duration_ms = db.Column(db.Integer, nullable=True)
     cited_articles_json = db.Column(db.Text, nullable=False, default='[]')
     trace_json = db.Column(db.Text, nullable=False, default='[]')
+    feedback = db.Column(db.String(10), nullable=True)  # 'up' | 'down' | None
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, index=True)
 
     def to_dict(self):
@@ -41,5 +42,6 @@ class ChatTurn(db.Model):
             'duration_ms': self.duration_ms,
             'cited_articles': cited_articles,
             'trace': trace,
+            'feedback': self.feedback,
             'created_at': self.created_at.isoformat() + 'Z' if self.created_at else None,
         }

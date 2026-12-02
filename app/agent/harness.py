@@ -14,6 +14,8 @@ _CLAIM_SAVED_PREF_RE = re.compile(
     r'(已(?:经)?(?:为你|帮你)?(?:记住|保存|记录|设置|更新)(?:了)?(?:你的)?(?:偏好|默认)?|没问题[，,！! ]*我已(?:经)?记住)'
 )
 _NEGATED_SAVED_RE = re.compile(r'(未(?:能)?(?:成功)?(?:记住|保存|写入)|没有(?:成功)?(?:记住|保存|写入)|保存失败)')
+# 用于拦截模型编造不存在的站内文章链接 #article/<id>
+_ARTICLE_LINK_RE = re.compile(r'#article/(\d+)')
 
 
 def return_tool_results(
@@ -73,11 +75,14 @@ def publish_reply(content: str | None, facts: dict[str, dict[str, Any]]) -> dict
 
     cited: list[dict[str, Any]] = []
     seen_ids: set[int] = set()
+    known_ids: set[int] = set()
     for fact in facts.values():
         kind = fact.get('kind')
         if kind == 'articles':
             for art in fact.get('articles') or []:
                 aid = art.get('id')
+                if aid:
+                    known_ids.add(int(aid))
                 if aid and aid not in seen_ids and art.get('matched'):
                     seen_ids.add(aid)
                     cited.append({
@@ -88,6 +93,8 @@ def publish_reply(content: str | None, facts: dict[str, dict[str, Any]]) -> dict
                     })
             for ch in fact.get('chunks') or []:
                 aid = ch.get('article_id')
+                if aid:
+                    known_ids.add(int(aid))
                 if aid and aid not in seen_ids:
                     seen_ids.add(aid)
                     cited.append({
@@ -98,6 +105,8 @@ def publish_reply(content: str | None, facts: dict[str, dict[str, Any]]) -> dict
                     })
         elif kind == 'article_detail':
             aid = fact.get('id')
+            if aid:
+                known_ids.add(int(aid))
             if aid and aid not in seen_ids:
                 seen_ids.add(aid)
                 cited.append({
@@ -106,5 +115,15 @@ def publish_reply(content: str | None, facts: dict[str, dict[str, Any]]) -> dict
                     'module': fact.get('module', ''),
                     'url': fact.get('url') or f'#article/{aid}',
                 })
+
+    # 引用链接幻觉护栏：校验回复中出现的 #article/<id> 必须来自本轮真实查证结果
+    claimed_ids = {int(m) for m in _ARTICLE_LINK_RE.findall(answer)}
+    if claimed_ids:
+        invalid_ids = sorted(claimed_ids - known_ids)
+        if invalid_ids:
+            raise ValueError(
+                f'回复中引用了本轮未查证的站内文章链接 ID: {invalid_ids}。'
+                '请只使用本轮 search_blog_articles / read_article 真实返回的文章链接，不要编造文章 ID。'
+            )
 
     return {'answer': answer, 'cited_articles': cited}
