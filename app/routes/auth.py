@@ -1,7 +1,7 @@
-from flask import Blueprint, request, jsonify
+from flask import Blueprint, request, jsonify, make_response
 from app import db
 from app.models.user import User
-from app.utils.auth import generate_token
+from app.utils.auth import generate_token, resolve_sso_user, set_sso_cookie, clear_sso_cookie
 from config import Config
 
 auth_bp = Blueprint('auth', __name__)
@@ -157,7 +157,26 @@ def login():
 
     token = generate_token(user.id)
 
-    return jsonify({
+    resp = make_response(jsonify({
         'access_token': token,
         'user': user.to_dict()
+    }), 200)
+    return set_sso_cookie(resp, user.username)
+
+
+@auth_bp.route('/sso-session', methods=['GET'])
+def sso_session():
+    user = resolve_sso_user()
+    if not user:
+        return jsonify({'authenticated': False}), 200
+    return jsonify({
+        'authenticated': True,
+        'access_token': generate_token(user.id),
+        'user': user.to_dict()
     }), 200
+
+
+@auth_bp.route('/logout', methods=['POST'])
+def logout():
+    resp = make_response(jsonify({'ok': True}), 200)
+    return clear_sso_cookie(resp)

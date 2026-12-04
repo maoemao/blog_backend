@@ -1064,6 +1064,7 @@
       state.user = null;
       localStorage.removeItem('blog_token');
       localStorage.removeItem('blog_user');
+      fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
       syncAuthUI();
       renderSidebar();
       loadArticles();
@@ -2544,10 +2545,27 @@
     window.addEventListener('popstate', () => { handleRouteHash(); });
     window.addEventListener('hashchange', () => { handleRouteHash(); });
 
-    syncAuthUI();
-    loadMeta().then(async () => {
-      if (!location.hash) pushRoute('#/', { replace: true });
-      await handleRouteHash();
+    async function restoreSsoSession() {
+      if (state.token) return;
+      try {
+        const res = await fetch('/api/auth/sso-session', { credentials: 'same-origin' });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.authenticated && data.access_token && data.user) {
+          state.token = data.access_token;
+          state.user = data.user;
+          localStorage.setItem('blog_token', state.token);
+          localStorage.setItem('blog_user', JSON.stringify(state.user));
+        }
+      } catch {}
+    }
+
+    restoreSsoSession().finally(() => {
+      syncAuthUI();
+      loadMeta().then(async () => {
+        if (!location.hash) pushRoute('#/', { replace: true });
+        await handleRouteHash();
+      });
     });
   </script>
 </body>
