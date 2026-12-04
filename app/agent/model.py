@@ -9,6 +9,20 @@ from typing import Any
 from app.agent.types import AssistantReply, ToolCall
 
 GEMINI_API_HOST = 'generativelanguage.googleapis.com'
+_MODEL_STATE: dict[str, Any] = {'preferred': None, 'failed': set()}
+
+
+def _ordered_models(primary: str, fallbacks: list[str]) -> list[str]:
+    pool: list[str] = []
+    for m in [primary, *fallbacks]:
+        if m and m not in pool:
+            pool.append(m)
+    healthy = [m for m in pool if m not in _MODEL_STATE['failed']]
+    failed = [m for m in pool if m in _MODEL_STATE['failed']]
+    pref = _MODEL_STATE['preferred']
+    if pref and pref in healthy:
+        healthy = [pref, *[m for m in healthy if m != pref]]
+    return [*healthy, *failed]
 
 
 class _IPv4HTTPSConnection(http.client.HTTPSConnection):
@@ -268,7 +282,7 @@ class GeminiModel:
             conn.close()
 
     def next(self, messages: list[dict[str, Any]], tool_specs: list[dict[str, Any]]) -> AssistantReply:
-        candidate_models = [self.model, *self.fallback_models]
+        candidate_models = _ordered_models(self.model, self.fallback_models)
         deadline = time.monotonic() + max(self.total_timeout, self.timeout)
         last_err: Exception | None = None
 
@@ -279,33 +293,37 @@ class GeminiModel:
 
             payload = _to_gemini_payload(messages, tool_specs, model=model_name)
             body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
-            # 有备用模型时，503/超时直接快速切备用模型，避免在挂死的模型上重复浪费时间触发 Nginx 60s 断流
-            attempts = (self.max_retries + 1) if (idx == 0 and not self.fallback_models) else 1
+            # 有备用模型时，429/503/404/超时直接快速切备用模型，避免在挂死的模型上重复浪费时间触发 Nginx 60s 断流
+            has_fallbacks = len(candidate_models) > 1
+            attempts = (self.max_retries + 1) if (idx == 0 and not has_fallbacks) else 1
 
             for attempt in range(attempts):
                 req_timeout = min(float(self.timeout), max(5.0, deadline - time.monotonic()))
                 try:
                     reply = self._call_stream_once(body, model_name=model_name, req_timeout=req_timeout)
                     self.last_used_model = model_name
+                    _MODEL_STATE['preferred'] = model_name
+                    _MODEL_STATE['failed'].discard(model_name)
                     return reply
                 except OSError as exc:
                     last_err = RuntimeError(f'无法连接 Gemini API ({model_name}): {exc}')
+                    _MODEL_STATE['failed'].add(model_name)
+                    if _MODEL_STATE['preferred'] == model_name:
+                        _MODEL_STATE['preferred'] = None
                     if attempt < attempts - 1 and (deadline - time.monotonic()) >= 8:
                         time.sleep(0.5)
                         continue
                     break  # 当前模型超时/断连，立刻切下一个备用模型
                 except RuntimeError as exc:
                     err_text = str(exc)
-                    if 'HTTP 503' in err_text:
+                    if any(code in err_text for code in ('HTTP 503', 'HTTP 429', 'HTTP 404', 'HTTP 500', 'HTTP 502')):
                         last_err = exc
+                        _MODEL_STATE['failed'].add(model_name)
+                        if _MODEL_STATE['preferred'] == model_name:
+                            _MODEL_STATE['preferred'] = None
                         if attempt < attempts - 1 and (deadline - time.monotonic()) >= 8:
                             time.sleep(0.5)
                             continue
-                        break
-                    # 备用模型若不存在 (404)，保留主模型错误继续尝试下一个
-                    if idx > 0 and 'HTTP 404' in err_text:
-                        if last_err is None:
-                            last_err = exc
                         break
                     raise
 

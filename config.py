@@ -7,6 +7,9 @@ class Config:
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     JWT_SECRET_KEY = os.environ.get('JWT_SECRET_KEY', 'jwt-secret-key-change-in-production')
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=24)
+    SSO_COOKIE_NAME = 'tony_sso'
+    SSO_SECRET = os.environ.get('SSO_SECRET', '')
+    SSO_COOKIE_DOMAIN = os.environ.get('SSO_COOKIE_DOMAIN', '')
     ALLOW_REGISTER = os.environ.get('ALLOW_REGISTER', 'false').lower() == 'true'
     UPLOAD_FOLDER = os.environ.get('UPLOAD_FOLDER', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'uploads'))
     MAX_CONTENT_LENGTH = 5 * 1024 * 1024  # 限制单张图片最大 5MB
@@ -14,6 +17,10 @@ class Config:
     # Gemini API & AI Chat 配置
     GEMINI_API_KEY = os.environ.get('GEMINI_API_KEY', '')
     GEMINI_MODEL = os.environ.get('GEMINI_MODEL', 'gemini-3.8-flash')
+    GEMINI_FALLBACK_MODELS = os.environ.get(
+        'GEMINI_FALLBACK_MODELS',
+        'gemini-3.8-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite',
+    )
     CHAT_DAILY_LIMIT = int(os.environ.get('CHAT_DAILY_LIMIT', '50'))
     LOG_FILE = os.environ.get('LOG_FILE', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'logs', 'app.jsonl'))
 
