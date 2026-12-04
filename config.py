@@ -8,6 +8,8 @@ class Config:
     JWT_SECRET_KEY = os.environ.get('JWT_SECRET_KEY', 'jwt-secret-key-change-in-production')
     JWT_ACCESS_TOKEN_EXPIRES = timedelta(hours=24)
     SSO_COOKIE_NAME = 'tony_sso'
+    SSO_USER = os.environ.get('SSO_USER', 'tony')
+    SSO_PASS = os.environ.get('SSO_PASS', '')
     SSO_SECRET = os.environ.get('SSO_SECRET', '')
     SSO_COOKIE_DOMAIN = os.environ.get('SSO_COOKIE_DOMAIN', '')
     ALLOW_REGISTER = os.environ.get('ALLOW_REGISTER', 'false').lower() == 'true'
