@@ -6,6 +6,7 @@ After=network.target
 User=root
 WorkingDirectory=/var/www/blog_backend
 EnvironmentFile=/var/www/blog_backend/.env
+EnvironmentFile=-/etc/tonyzou-shared.env
 ExecStart=/var/www/blog_backend/venv/bin/gunicorn -w 2 --threads 4 --timeout 120 -b 127.0.0.1:5001 wsgi:app
 Restart=always
 RestartSec=3

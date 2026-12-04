@@ -1,3 +1,4 @@
+import hmac
 from flask import Blueprint, request, jsonify, make_response
 from app import db
 from app.models.user import User
@@ -144,15 +145,22 @@ def login():
     if not data:
         return jsonify({'error': 'Bad Request', 'message': 'No data provided'}), 400
 
-    email = data.get('email')
-    password = data.get('password')
+    account = (data.get('email') or data.get('username') or '').strip()
+    password = data.get('password') or ''
 
-    if not email or not password:
-        return jsonify({'error': 'Bad Request', 'message': 'Email and password are required'}), 400
+    if not account or not password:
+        return jsonify({'error': 'Bad Request', 'message': 'Username/email and password are required'}), 400
 
-    user = User.query.filter_by(email=email).first()
+    user = None
+    # 优先支持全站共享 SSO 账号密码直接登录
+    if Config.SSO_PASS and hmac.compare_digest(account, Config.SSO_USER) and hmac.compare_digest(password, Config.SSO_PASS):
+        user = User.query.filter_by(username=account).first() or User.query.order_by(User.id.asc()).first()
+    else:
+        candidate = User.query.filter((User.email == account) | (User.username == account)).first()
+        if candidate and candidate.check_password(password):
+            user = candidate
 
-    if not user or not user.check_password(password):
+    if not user:
         return jsonify({'error': 'Unauthorized', 'message': 'Invalid credentials'}), 401
 
     token = generate_token(user.id)
