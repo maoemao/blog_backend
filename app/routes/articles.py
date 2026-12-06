@@ -87,8 +87,9 @@ def get_article_modules():
             'articles': ordered_articles,
         })
 
-    # 篇数多的主模块排前面，其他文章放最后
-    modules.sort(key=lambda m: (1 if m['name'] == '其他文章' else 0, -m['count'], m['name']))
+    # 自己实践的主模块按篇数倒序排前面，「其他文章」与「AI 知识库」（非亲手实践的待读资料）排到最后
+    bottom_order = {'其他文章': 1, 'AI 知识库': 2}
+    modules.sort(key=lambda m: (bottom_order.get(m['name'], 0), -m['count'], m['name']))
 
     return jsonify({
         'total_modules': len(modules),
