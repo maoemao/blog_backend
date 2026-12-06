@@ -1,5 +1,7 @@
 # 个人项目从本地到 VPS 上线：日志、HTTPS 自动续期与开发体验避坑指南
 
+> 💡 阅读提示：文中带链接的专业名词均可点击直接跳转至 [《技术名词速查手册》](./00-技术名词速查手册.md) 查看大白话解释。
+
 自己写的小工具一旦部署到 VPS 上长期运行，就会遇到各种“本地没见过、线上天天遇”的工程问题：接口莫名报错不知道原因、面板 HTTPS 突然变红不安全、本地开发每次都要输密码登录、改一行代码就要重启……
 
 这篇笔记总结了我们在实战中解决这 4 类问题的最简方案。
@@ -11,8 +13,8 @@
 以前遇到失败，前端只显示一句笼统的「请求失败」，后端也没落盘日志，排障全靠猜。
 
 ### 轻量零依赖方案
-* **按天写 JSONL 文件**：每天一个 `data/logs/YYYY-MM-DD.jsonl`（权限 `0600`），每条记录包含 `time`、`scope`、`url`、`model`、`status`、`durationMs`、`detail`；
-* **同时输出到 `stderr`**：这样无论是 `systemd`（`journalctl -u 服务名 -f`）还是 `PM2`（`pm2 logs`）都能实时看到；
+* **按天写 [JSONL](./00-技术名词速查手册.md#jsonl) 文件**：每天一个 `data/logs/YYYY-MM-DD.jsonl`（权限 `0600`），每条记录包含 `time`、`scope`、`url`、`model`、`status`、`durationMs`、`detail`；
+* **同时输出到 [`stderr`](./00-技术名词速查手册.md#process-managers)**：这样无论是 [`systemd`](./00-技术名词速查手册.md#process-managers)（`journalctl -u 服务名 -f`）还是 [`PM2`](./00-技术名词速查手册.md#process-managers)（`pm2 logs`）都能实时看到；
 * **强制密钥脱敏**：写入前用正则把 `Bearer ...`、`AIza...`、`sk-...`、`ghp_...`、`api_key=...` 全部替换为 `[REDACTED]`，绝不把密钥写进日志；
 * **3 天自动清理**：服务启动、跨天写入以及每 6 小时定时检查一次，自动删除超过 3 天的 `.jsonl` 文件，小硬盘 VPS 也不会被日志撑爆。
 
@@ -28,12 +30,12 @@ echo | openssl s_client -connect 你的IP:端口 2>/dev/null | openssl x509 -noo
 ```
 
 我们查到的结果是：
-* 签发的是一张 **Let's Encrypt 短期 IP 证书（有效期只有 6~7 天）**；
+* 签发的是一张 **[Let's Encrypt 短期 IP 证书](./00-技术名词速查手册.md#letsencrypt-dns01)（有效期只有 6~7 天）**；
 * 续期走的是 80 端口验证，但 VPS 上 Nginx 占着 80 端口，导致到期自动续签失败。
 
-### 一劳永逸的解决办法（90 天域名证书 + DNS 验证）
-1. 在 Cloudflare 给面板加一条子域名 A 记录（如 `panel.example.com → VPS IP`），**务必把代理状态（小黄云）关掉变成灰色「仅 DNS」**——否则非标准端口（如 `23456`）经过 Cloudflare 代理会直接 `ERR_TIMED_OUT`；
-2. 用 **Cloudflare API Token（权限仅限 `DNS Write`）** 走 DNS-01 验证签发 90 天证书，完全不需要 80 端口，也不影响 Nginx；
+### 一劳永逸的解决办法（90 天域名证书 + [DNS-01 验证](./00-技术名词速查手册.md#letsencrypt-dns01)）
+1. 在 Cloudflare 给面板加一条子域名 A 记录（如 `panel.example.com → VPS IP`），**务必把[代理状态（小黄云）关掉变成灰色「仅 DNS」](./00-技术名词速查手册.md#cloudflare-proxy)**——否则非标准端口（如 `23456`）经过 Cloudflare 代理会直接 `ERR_TIMED_OUT`；
+2. 用 **Cloudflare API Token（权限仅限 `DNS Write`）** 走 [`DNS-01` 验证](./00-技术名词速查手册.md#letsencrypt-dns01) 签发 90 天证书，完全不需要 80 端口，也不影响 Nginx；
 3. 签发后记得把新证书路径绑定给面板并重启（如 `x-ui cert -webCert ... -webCertKey ... && systemctl restart x-ui`），否则面板还会继续返回旧的过期证书。
 
 > **顺手避坑**：不要为了单个灰色云朵（仅 DNS）的子域名去改动 Cloudflare 全局的「完全（严格）HTTPS」设置，以免影响其他开了小黄云的站点。
@@ -43,10 +45,10 @@ echo | openssl s_client -connect 你的IP:端口 2>/dev/null | openssl x509 -noo
 ## 三、本地开发体验：免登录、热重启与本地/线上双配置切换
 
 1. **本机直连免登录，线上严格鉴权**
-   * 只有当请求的 `Host` 是 `127.0.0.1` / `localhost`、来源 socket 是回环地址、且**不含** `X-Forwarded-For` / `CF-Connecting-IP` 等反代头时，才自动免登录；
+   * 只有当请求的 `Host` 是 `127.0.0.1` / `localhost`、来源 socket 是回环地址、且**不含** [`X-Forwarded-For`](./00-技术名词速查手册.md#reverse-proxy) / `CF-Connecting-IP` 等[反代](./00-技术名词速查手册.md#reverse-proxy)头时，才自动免登录；
    * 一旦部署在公网域名或经由 Nginx/Cloudflare 反向代理，自动要求登录，兼顾本地便利与线上安全。
 2. **零依赖热重启**
-   * Node.js 22 原生内置 `--watch`，在 `package.json` 加一条：
+   * Node.js 22 原生内置 [`--watch`](./00-技术名词速查手册.md#node-watch)，在 `package.json` 加一条：
      ```json
      "dev": "node --watch --env-file-if-exists=.env server.mjs"
      ```
