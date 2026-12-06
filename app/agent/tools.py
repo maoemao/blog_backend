@@ -9,6 +9,7 @@
 """
 
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -17,7 +18,7 @@ from sqlalchemy import or_
 from app import db
 from app.agent.fts import fts_bm25_search
 from app.agent.memory import BlogMemory
-from app.agent.rag import vector_search_chunks
+from app.agent.rag import get_embedding_model, vector_search_chunks
 from app.agent.types import ToolCall
 from app.models.article import Article, _extract_description
 from app.models.article_sync import ArticleSyncRecord
@@ -180,6 +181,8 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
         allowed_ids = {row[0] for row in q.with_entities(Article.id).all()}
 
     # ===== 阶段 1：关键词精确检索路（SQLite FTS5 BM25 标题加权排序 + ILIKE 准确计数 total_matched） =====
+    t_total = time.perf_counter()
+    t_kw = time.perf_counter()
     tokens = [t for t in re.findall(r'[\u4e00-\u9fff]{2,}|[A-Za-z0-9_+#.-]{2,}', query_text or '') if len(t) <= 32]
     tokens = list(dict.fromkeys(tokens))[:5]
 
@@ -218,9 +221,13 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
         kw_articles = q.order_by(Article.updated_at.desc()).limit(safe_limit).all()
         keyword_matched = total_matched > 0
 
+    keyword_ms = int((time.perf_counter() - t_kw) * 1000)
+
     # ===== 阶段 2：向量语义检索路（Hybrid RAG，失败时自动静默降级） =====
+    t_vec = time.perf_counter()
     vec_chunks_raw: list[dict[str, Any]] = []
     rag_error: str | None = None
+    embedding_model = get_embedding_model()
     if (query_text or '').strip():
         try:
             vec_chunks_raw = vector_search_chunks(
@@ -231,8 +238,10 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
         except Exception as exc:
             # 向量路异常绝不阻断对话，记录提示后降级为纯关键词检索
             rag_error = str(exc)[:160]
+    vector_ms = int((time.perf_counter() - t_vec) * 1000)
 
     # ===== 阶段 3：RRF（Reciprocal Rank Fusion）双路融合排序 =====
+    t_rrf = time.perf_counter()
     # 先把两路涉及的文章对象汇总到 article_map，避免循环内 N+1 查库
     article_map: dict[int, Article] = {a.id: a for a in kw_articles}
     vec_article_ids = [c['article_id'] for c in vec_chunks_raw if c['article_id'] not in article_map]
@@ -309,6 +318,8 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
             'snippet': ch['snippet'],
         })
 
+    rrf_ms = int((time.perf_counter() - t_rrf) * 1000)
+    total_ms = int((time.perf_counter() - t_total) * 1000)
     result: dict[str, Any] = {
         'kind': 'articles',
         'mode': mode,
@@ -318,6 +329,23 @@ def _exec_search_articles(query_text: str, module: str, limit: int = 15) -> dict
         'total_matched': total_matched if keyword_matched else len(seen_vec_art),
         'keyword_total_matched': total_matched,
         'returned_count': len(items),
+        'diagnostics': {
+            'mode': mode,
+            'embedding_model': embedding_model,
+            'vector_used': has_vector_hits,
+            'vector_chunks_hit': len(vec_chunks_raw),
+            'vector_articles_hit': len(seen_vec_art),
+            'keyword_articles_hit': len(kw_articles),
+            'keyword_total_matched': total_matched,
+            'keyword_tokens': tokens,
+            'final_articles_count': len(items),
+            'final_chunks_count': len(chunks_out),
+            'keyword_ms': keyword_ms,
+            'vector_ms': vector_ms,
+            'rrf_ms': rrf_ms,
+            'total_ms': total_ms,
+            'fallback_reason': rag_error,
+        },
         'chunks': chunks_out,
         'articles': items,
     }

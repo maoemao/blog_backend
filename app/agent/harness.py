@@ -1,5 +1,6 @@
 import json
 import re
+import time
 from typing import Any, Callable
 
 from app.agent.tools import ToolContext, run_tool
@@ -32,7 +33,9 @@ def return_tool_results(
         raise ValueError('单步工具请求过多或 ID 重复')
 
     for call in calls:
+        t0 = time.perf_counter()
         result = run_tool(call, ctx)
+        duration_ms = int((time.perf_counter() - t0) * 1000)
         tool_msg = {
             'role': 'tool',
             'tool_call_id': call.id,
@@ -41,14 +44,34 @@ def return_tool_results(
         }
         messages.append(tool_msg)
 
+        # 生成直观的工具摘要标题，方便在执行记录面板一眼看清检索模式、命中数与耗时
+        title = call.name
+        if call.name == 'search_blog_articles' and isinstance(result, dict):
+            diag = result.get('diagnostics') or {}
+            q_preview = str((call.arguments or {}).get('query') or result.get('query') or '').strip()
+            q_label = f'("{q_preview[:18]}")' if q_preview else ''
+            mode_label = 'hybrid' if result.get('mode') == 'hybrid' else '降级纯关键词'
+            vec_cnt = diag.get('vector_chunks_hit', len(result.get('chunks') or []))
+            kw_cnt = diag.get('keyword_articles_hit', result.get('keyword_total_matched', 0))
+            title = f'search_blog_articles{q_label} · {mode_label} · 向量 {vec_cnt} 块 / 关键词 {kw_cnt} 篇 · {duration_ms}ms'
+        elif call.name == 'read_article' and isinstance(result, dict) and result.get('ok'):
+            art_title = str(result.get('title') or '')[:24]
+            title = f'read_article(#{result.get("id")}) · 《{art_title}》 · {duration_ms}ms'
+        else:
+            title = f'{call.name} · {duration_ms}ms'
+
+        detail: dict[str, Any] = {
+            'duration_ms': duration_ms,
+            'request': call.to_dict(),
+            'result': result,
+        }
+        if isinstance(result, dict) and result.get('diagnostics'):
+            detail['diagnostics'] = result['diagnostics']
+
         step = TraceStep(
             node='tools',
-            title=call.name,
-            detail={
-                'request': call.to_dict(),
-                'result': result,
-                'message': tool_msg,
-            },
+            title=title,
+            detail=detail,
         )
         trace.append(step)
         if on_trace:

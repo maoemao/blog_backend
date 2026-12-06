@@ -334,6 +334,36 @@
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 12px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
     }
+    .chat-trace-diag {
+      margin-top: 8px; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg);
+      font-size: 12px; line-height: 1.55; display: flex; flex-direction: column; gap: 8px;
+    }
+    .chat-trace-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chat-trace-pill {
+      display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px; border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    }
+    .chat-trace-pill.is-hybrid { background: #e8f5e9; color: #1b5e20; border-color: #a5d6a7; font-weight: 600; }
+    .chat-trace-pill.is-fallback { background: #fff8e1; color: #8d6e00; border-color: #ffe082; font-weight: 600; }
+    .chat-trace-warn {
+      padding: 6px 9px; border-radius: 6px; background: #fff3e0; border: 1px solid #ffcc80;
+      color: #8a4b00; font-size: 11.5px; word-break: break-all;
+    }
+    .chat-trace-hits { display: flex; flex-direction: column; gap: 4px; }
+    .chat-trace-hit-row {
+      display: flex; justify-content: space-between; gap: 8px; padding: 4px 7px;
+      border-radius: 6px; background: var(--surface); border: 1px solid var(--border);
+      font-size: 11.5px;
+    }
+    .chat-trace-hit-meta {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 11px; color: var(--muted); white-space: nowrap;
+    }
+    .chat-trace-raw > summary {
+      font-size: 11.5px; color: var(--muted); cursor: pointer; margin-top: 2px;
+    }
     .chat-head {
       padding: 14px 18px; border-bottom: 1px solid var(--border);
       display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1983,15 +2013,76 @@
       );
 
       const modelCalls = turn.modelSteps || turn.steps.filter(s => s.node === 'model').length;
+      const toolCalls = turn.steps.filter(s => s.node === 'tools').length;
       const elapsed = turn.durationMs != null
         ? turn.durationMs
         : (turn.finishedAt && turn.startedAt ? turn.finishedAt - turn.startedAt : null);
       const durText = elapsed != null ? ` · ${elapsed}ms` : ' · 执行中…';
-      meta.textContent = `模型调用 ${modelCalls} 次${durText}`;
+      meta.textContent = `模型调用 ${modelCalls} 次 · ToolCall ${toolCalls} 次${durText}`;
 
       if (!turn.steps.length) {
         wrap.innerHTML = '<div class="empty" style="padding:28px 12px;">后端正在执行本轮对话…</div>';
         return;
+      }
+
+      function buildToolDiagnosticsEl(detail) {
+        const res = detail && detail.result;
+        const diag = (detail && detail.diagnostics) || (res && res.diagnostics);
+        if (!res || res.kind !== 'articles') return null;
+
+        const box = document.createElement('div');
+        box.className = 'chat-trace-diag';
+
+        const pills = document.createElement('div');
+        pills.className = 'chat-trace-pills';
+
+        const isHybrid = (diag ? diag.mode : res.mode) === 'hybrid';
+        const addPill = (text, cls = '') => {
+          const sp = document.createElement('span');
+          sp.className = `chat-trace-pill ${cls}`.trim();
+          sp.textContent = text;
+          pills.appendChild(sp);
+        };
+
+        addPill(isHybrid ? 'Hybrid (向量 + 关键词)' : '降级纯关键词 (keyword_fallback)', isHybrid ? 'is-hybrid' : 'is-fallback');
+        if (diag && diag.embedding_model) addPill(`Embed: ${diag.embedding_model}`);
+        if (diag) {
+          addPill(`向量 ${diag.vector_chunks_hit ?? 0} 块 / ${diag.vector_articles_hit ?? 0} 篇 · ${diag.vector_ms ?? 0}ms`);
+          addPill(`关键词 ${diag.keyword_articles_hit ?? 0} 篇 · ${diag.keyword_ms ?? 0}ms`);
+          addPill(`RRF 融合 · ${diag.rrf_ms ?? 0}ms`);
+        } else {
+          addPill(`切片 ${(res.chunks || []).length} 块 · 文章 ${(res.articles || []).length} 篇`);
+        }
+        box.appendChild(pills);
+
+        const warnMsg = (diag && diag.fallback_reason) || res.rag_note;
+        if (warnMsg) {
+          const warn = document.createElement('div');
+          warn.className = 'chat-trace-warn';
+          warn.textContent = `降级说明：${warnMsg}`;
+          box.appendChild(warn);
+        }
+
+        const arts = res.articles || [];
+        if (arts.length) {
+          const list = document.createElement('div');
+          list.className = 'chat-trace-hits';
+          arts.forEach(a => {
+            const row = document.createElement('div');
+            row.className = 'chat-trace-hit-row';
+            const left = document.createElement('span');
+            left.textContent = `#${a.id} ${a.title}`;
+            const right = document.createElement('span');
+            right.className = 'chat-trace-hit-meta';
+            const by = Array.isArray(a.matched_by) ? a.matched_by.join('+') : (a.matched ? 'matched' : 'fallback');
+            const score = a.score != null ? ` · sim:${a.score}` : '';
+            right.textContent = `${by}${score}`;
+            row.append(left, right);
+            list.appendChild(row);
+          });
+          box.appendChild(list);
+        }
+        return box;
       }
 
       const nodes = turn.steps.map((step, idx) => {
@@ -2006,9 +2097,22 @@
         summary.append(badge, document.createTextNode(step.title));
         details.appendChild(summary);
 
-        const pre = document.createElement('pre');
-        pre.textContent = JSON.stringify(step.detail ?? {}, null, 2);
-        details.appendChild(pre);
+        const diagEl = step.node === 'tools' ? buildToolDiagnosticsEl(step.detail) : null;
+        if (diagEl) {
+          details.appendChild(diagEl);
+          const rawWrap = document.createElement('details');
+          rawWrap.className = 'chat-trace-raw';
+          const rawSum = document.createElement('summary');
+          rawSum.textContent = '查看原始 JSON';
+          const pre = document.createElement('pre');
+          pre.textContent = JSON.stringify(step.detail ?? {}, null, 2);
+          rawWrap.append(rawSum, pre);
+          details.appendChild(rawWrap);
+        } else {
+          const pre = document.createElement('pre');
+          pre.textContent = JSON.stringify(step.detail ?? {}, null, 2);
+          details.appendChild(pre);
+        }
         return details;
       });
       wrap.replaceChildren(...nodes);
