@@ -1,5 +1,9 @@
 # 个人博客 API
 
+<p align="center">
+  <img src="./docs/images/blog-home.png" width="92%" alt="Tony's Blog 首页与专栏矩阵" />
+</p>
+
 基于 RESTful 规范的个人博客后端 API，支持用户认证、文章管理、分类标签和评论功能。
 
 ## 技术栈
